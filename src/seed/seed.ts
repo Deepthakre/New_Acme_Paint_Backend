@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+import '../config/dns';
 import { connectDb, disconnectDb } from '../config/db';
 import { User, hashPassword } from '../models/User';
 import { ProductCatalogItem } from '../models/ProductCatalogItem';

@@ -116,6 +116,28 @@ async function main() {
   pd = await RewardClaim.findOne({ id: p.claimId }).lean();
   ok('reversal after paid -> FAILED (retryable)', pd.status === 'FAILED' && /reversed/i.test(pd.failureReason));
 
+  // ---------- cancelled payout (only a queued payout can be cancelled)
+  const realCp = gateway.createPayout;
+  gateway.createPayout = async () => ({ id: 'pout_q', result: 'PROCESSING', utr: null, failureReason: null });
+  const extraCancel = await generateBarcodes({ size: '20L', count: 1, label: 'cancel', adminId: 'admin' });
+  const q = await claimReward(base('9876543214', extraCancel.codes[0].code));
+  await hook('payout.updated', { id: 'pout_q', reference_id: `${q.claimId}-1`, status: 'cancelled' });
+  ok('cancelled payout -> FAILED (retryable)', (await RewardClaim.findOne({ id: q.claimId }).lean())?.status === 'FAILED');
+  gateway.createPayout = realCp;
+
+  // ---------- test mode and live mode never share ids or money
+  const realScope = gateway.scope;
+  const saved = await Painter.findOne({ mobile: '9876543214' }).lean();
+  gateway.scope = 'razorpay:test';
+  await retryFailedClaim({ claimId: q.claimId, mobile: '9876543214', upiId: 'ramesh@oksbi', ip: null });
+  const switched = await Painter.findOne({ mobile: '9876543214' }).lean();
+  ok('mode switch creates a new contact + fund account', switched?.gatewayContactId !== saved?.gatewayContactId && switched?.fundAccountId !== saved?.fundAccountId && switched?.gatewayScope === 'razorpay:test');
+  await RewardClaim.updateOne({ id: q.claimId }, { $set: { status: 'QUEUED', provider: 'razorpay:test', nextAttemptAt: null } });
+  gateway.scope = 'razorpay:live';
+  const blocked = await dispatchPayout(q.claimId);
+  ok('test claim is never paid in live mode', blocked?.status === 'FAILED' && /test mode/.test(blocked.failureReason ?? ''));
+  gateway.scope = realScope;
+
   // ---------- daily cap (env cap = 6; this mobile already has several today)
   const capMobile = '9555555555';
   const capCodes = [c7, c8, c9, c10, c11, c12];

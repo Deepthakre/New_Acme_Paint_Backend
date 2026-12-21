@@ -14,6 +14,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "seed": "tsx src/seed/seed.ts",
+    "razorpay:check": "tsx src/seed/razorpayTestCheck.ts",
     "test:reward": "tsx tests/reward.integration.ts",
     "db:indexes": "tsx src/seed/syncRewardIndexes.ts",
     "db:drop-old-rewards": "tsx src/seed/dropOldRewardData.ts",

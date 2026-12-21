@@ -19,6 +19,8 @@ export interface IPainter {
   gatewayContactId: string | null;
   fundAccountId: string | null;
   fundAccountUpi: string;
+  /** Mode the ids above belong to ('razorpay:test', 'razorpay:live', 'mock'). Missing on older records. */
+  gatewayScope?: string | null;
   lastClaimAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -35,6 +37,7 @@ const schema = new Schema<IPainter>(
     gatewayContactId: { type: String, default: null },
     fundAccountId: { type: String, default: null },
     fundAccountUpi: { type: String, default: '' },
+    gatewayScope: { type: String, default: null },
     lastClaimAt: { type: Date, default: null },
   },
   { timestamps: true }

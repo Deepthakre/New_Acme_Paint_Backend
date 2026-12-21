@@ -67,7 +67,7 @@ export const listPainters = asyncHandler(async (req: Request, res: Response) => 
     filter.$or = [{ id: rx }, { name: rx }, { mobile: rx }, { city: rx }, { upiId: rx }];
   }
   const params = parsePagination({ page: q.page, limit: q.limit, sort: '-createdAt' });
-  const result = await paginate(Painter.find(filter).select('-gatewayContactId -fundAccountId -fundAccountUpi'), Painter.countDocuments(filter), params);
+  const result = await paginate(Painter.find(filter).select('-gatewayContactId -gatewayScope -fundAccountId -fundAccountUpi'), Painter.countDocuments(filter), params);
 
   const ids = result.data.map((p) => p.id);
   const rows = ids.length
@@ -110,6 +110,7 @@ export const stats = asyncHandler(async (_req: Request, res: Response) => {
     success: true,
     data: {
       provider: gateway.name,
+      testMode: gateway.scope === 'razorpay:test',
       stickers: st,
       painters,
       claimsToday: today[0]?.count ?? 0,

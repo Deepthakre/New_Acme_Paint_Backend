@@ -16,8 +16,12 @@ export interface GatewayPayout {
   failureReason: string | null;
 }
 
+/** Which "world" gateway ids belong to. Test ids do not exist in live and vice versa. */
+export type GatewayScope = 'mock' | 'razorpay:test' | 'razorpay:live';
+
 export interface PayoutGateway {
   name: string;
+  scope: GatewayScope;
   createContact(i: { name: string; mobile: string; referenceId: string }): Promise<string>;
   createFundAccount(i: { contactId: string; upiId: string }): Promise<string>;
   createPayout(i: { fundAccountId: string; amountPaise: number; referenceId: string; narration: string }): Promise<GatewayPayout>;
@@ -84,6 +88,7 @@ function request(method: 'GET' | 'POST', path: string, body: unknown, headers: R
 
 class RazorpayXGateway implements PayoutGateway {
   name = 'razorpay';
+  scope: GatewayScope = env.RAZORPAY_KEY_ID?.startsWith('rzp_test_') ? 'razorpay:test' : 'razorpay:live';
 
   private auth(): string {
     if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET || !env.RAZORPAY_ACCOUNT_NUMBER) {
@@ -100,6 +105,8 @@ class RazorpayXGateway implements PayoutGateway {
       throw new GatewayUnknownError(`Could not reach the payment gateway (${(err as Error).message}).`);
     }
     if (res.status === 0 || res.status >= 500 || res.status === 429) throw new GatewayUnknownError(`Payment gateway error (${res.status}).`);
+    // 409 = the same idempotency key is still being processed: the payout may well go through.
+    if (res.status === 409) throw new GatewayUnknownError('Payment gateway is still processing this request (409).');
     if (res.status === 401 || res.status === 403) throw new GatewayUnknownError('Payment gateway credentials were refused - check the RazorpayX keys.');
     if (res.status >= 400) {
       const desc = (res.json?.error as { description?: string } | undefined)?.description;
@@ -157,6 +164,7 @@ class RazorpayXGateway implements PayoutGateway {
 /** Pretends the payment succeeded instantly. env.ts refuses to start in production with this selected. */
 class MockGateway implements PayoutGateway {
   name = 'mock';
+  scope: GatewayScope = 'mock';
   async createContact(): Promise<string> {
     return `mock_cont_${crypto.randomBytes(4).toString('hex')}`;
   }

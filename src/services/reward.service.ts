@@ -218,7 +218,7 @@ export async function claimReward(input: ClaimInput): Promise<ClaimOutcome> {
             upiId,
             status: 'QUEUED',
             payoutSeq: 1,
-            provider: gateway.name,
+            provider: gateway.scope,
             ip,
             deviceId,
           },

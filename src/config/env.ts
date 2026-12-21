@@ -43,6 +43,8 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_ACCOUNT_NUMBER: z.string().optional(), // your RazorpayX business account number the money is paid FROM (keep it funded)
   PAYOUT_WEBHOOK_SECRET: z.string().optional(), // secret you set on the Razorpay webhook
+  // Optional safety lock. 'test' = only rzp_test_ keys may start, 'live' = only rzp_live_ keys. Unset = no check.
+  RAZORPAY_MODE: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['test', 'live']).optional()),
   // Safety ceiling for ONE reward (also the maximum a reward rate can be set to). Default Rs 5,000.
   PAYOUT_MAX_PAISE: z.coerce.number().int().positive().default(500000),
   // One mobile number can claim at most this many stickers per day (IST). Stops a stolen sheet being cashed from one phone.
@@ -53,6 +55,9 @@ const envSchema = z.object({
   DEFAULT_PAGE_SIZE: z.coerce.number().int().positive().default(20),
   MAX_PAGE_SIZE: z.coerce.number().int().positive().default(100),
 }).superRefine((v, ctx) => {
+  if (v.PAYOUT_PROVIDER === 'razorpay' && v.RAZORPAY_MODE && !v.RAZORPAY_KEY_ID?.startsWith(`rzp_${v.RAZORPAY_MODE}_`)) {
+    ctx.addIssue({ code: 'custom', path: ['RAZORPAY_KEY_ID'], message: `RAZORPAY_MODE=${v.RAZORPAY_MODE} needs a key id starting with rzp_${v.RAZORPAY_MODE}_.` });
+  }
   if (v.NODE_ENV !== 'production') return;
   if (v.PAYOUT_PROVIDER !== 'razorpay') {
     ctx.addIssue({ code: 'custom', path: ['PAYOUT_PROVIDER'], message: 'PAYOUT_PROVIDER must be "razorpay" in production (mock never moves real money).' });

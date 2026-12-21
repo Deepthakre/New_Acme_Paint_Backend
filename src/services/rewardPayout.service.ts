@@ -45,19 +45,28 @@ export async function dispatchPayout(claimId: string): Promise<IRewardClaim | nu
   if (!claim) return RewardClaim.findOne({ id: claimId }).lean<IRewardClaim | null>(); // someone else has it, or it is not QUEUED
 
   try {
+    // A claim made while testing must never be paid with real money (test and live sharing one database).
+    if (gateway.scope === 'razorpay:live' && (claim.provider === 'mock' || claim.provider === 'razorpay:test')) {
+      throw new GatewayRejectedError('This reward was created in test mode. No real money is sent for it.');
+    }
     const painter = await Painter.findOne({ id: claim.painterId }).lean();
     if (!painter) throw new GatewayRejectedError('Painter record not found.');
 
-    // 1. contact (once per painter)
-    let contactId = painter.gatewayContactId;
+    // Saved gateway ids are only reusable in the mode that created them. Records saved before
+    // gatewayScope existed are treated as live (or mock, if the id says so).
+    const savedScope = painter.gatewayScope ?? (painter.gatewayContactId?.startsWith('mock_') ? 'mock' : 'razorpay:live');
+    const reusable = savedScope === gateway.scope;
+
+    // 1. contact (once per painter and mode)
+    let contactId = reusable ? painter.gatewayContactId : null;
     if (!contactId) {
       contactId = await gateway.createContact({ name: claim.painterName, mobile: claim.mobile, referenceId: claim.painterId });
-      await Painter.updateOne({ id: painter.id }, { $set: { gatewayContactId: contactId } });
+      await Painter.updateOne({ id: painter.id }, { $set: { gatewayContactId: contactId, gatewayScope: gateway.scope, fundAccountId: null, fundAccountUpi: '' } });
     }
 
     // 2. fund account = this UPI ID (reused while the UPI ID is unchanged)
-    let fundAccountId = claim.fundAccountId;
-    if (!fundAccountId && painter.fundAccountId && painter.fundAccountUpi === claim.upiId) fundAccountId = painter.fundAccountId;
+    let fundAccountId = reusable ? claim.fundAccountId : null;
+    if (!fundAccountId && reusable && painter.fundAccountId && painter.fundAccountUpi === claim.upiId) fundAccountId = painter.fundAccountId;
     if (!fundAccountId) {
       fundAccountId = await gateway.createFundAccount({ contactId, upiId: claim.upiId });
       await Painter.updateOne({ id: painter.id }, { $set: { fundAccountId, fundAccountUpi: claim.upiId } });
