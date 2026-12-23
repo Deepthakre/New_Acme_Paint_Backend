@@ -5,6 +5,7 @@ import * as admin from '../controllers/rewardAdmin.controller';
 import {
   setRateSchema,
   generateBarcodesSchema,
+  activateBarcodeSchema,
   voidBarcodeSchema,
   adminClaimsQuerySchema,
   adminPaintersQuerySchema,
@@ -25,6 +26,7 @@ router.put('/rates', validate({ body: setRateSchema }), admin.setRate);
 // Stickers (barcodes): make, summary, cancel
 router.post('/barcodes/generate', validate({ body: generateBarcodesSchema }), admin.generate);
 router.get('/barcodes/summary', admin.summary);
+router.post('/barcodes/activate', validate({ body: activateBarcodeSchema }), admin.activateSticker);
 router.post('/barcodes/void', validate({ body: voidBarcodeSchema }), admin.voidSticker);
 
 // Claims = every reward claimed and its automatic UPI payout

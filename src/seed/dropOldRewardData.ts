@@ -7,7 +7,6 @@
  * Run the report first. If painters still have an unpaid wallet balance / pending payout in the OLD system,
  * pay them first - the new module does not import old balances.
  */
-import '../config/dns';
 import mongoose from 'mongoose';
 import { connectDb, disconnectDb } from '../config/db';
 

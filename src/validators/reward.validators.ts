@@ -9,7 +9,7 @@ export const upiSchema = z
 const codeSchema = z.string().trim().min(8, 'Scan or enter the reward code.').max(300);
 
 // ---------------- painter ----------------
-export const sendOtpSchema = z.object({ mobile: mobileSchema });
+export const sendOtpSchema = z.object({ mobile: mobileSchema, deviceToken: z.string().max(1000).optional() });
 export const verifyOtpSchema = z.object({ mobile: mobileSchema, otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP.') });
 export const checkCodeSchema = z.object({ code: codeSchema });
 export const claimSchema = z.object({
@@ -41,6 +41,7 @@ export const voidBarcodeSchema = z.object({
   serial: z.string().trim().regex(/^RB-\d{6,}$/, 'Serial looks like RB-000123.'),
   reason: z.string().trim().min(3, 'Give a short reason.').max(200),
 });
+export const activateBarcodeSchema = z.object({ code: codeSchema });
 export const adminClaimsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),

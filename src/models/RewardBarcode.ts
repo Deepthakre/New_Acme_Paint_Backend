@@ -1,11 +1,12 @@
 import { Schema, model, type Types } from 'mongoose';
 
 /**
- * ACTIVE  - printed, sitting inside a bucket, waiting to be scanned
+ * INACTIVE - printed but not yet activated by an admin scan
+ * ACTIVE  - activated, sitting inside a bucket, waiting to be claimed
  * CLAIMED - a painter scanned it (the money side lives in RewardClaim)
  * VOID    - cancelled by the admin (lost / damaged / wrong sheet)
  */
-export type RewardBarcodeStatus = 'ACTIVE' | 'CLAIMED' | 'VOID';
+export type RewardBarcodeStatus = 'INACTIVE' | 'ACTIVE' | 'CLAIMED' | 'VOID';
 
 export interface IRewardBarcode {
   _id: Types.ObjectId;
@@ -32,7 +33,7 @@ const schema = new Schema<IRewardBarcode>(
     codeHash: { type: String, required: true, unique: true, index: true },
     size: { type: String, required: true, index: true },
     batchLabel: { type: String, default: '', index: true },
-    status: { type: String, enum: ['ACTIVE', 'CLAIMED', 'VOID'], default: 'ACTIVE', index: true },
+    status: { type: String, enum: ['INACTIVE', 'ACTIVE', 'CLAIMED', 'VOID'], default: 'INACTIVE', index: true },
     claimedAt: { type: Date, default: null },
     claimedByMobile: { type: String, default: null },
     voidReason: { type: String, default: null },

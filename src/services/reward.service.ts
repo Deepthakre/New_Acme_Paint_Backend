@@ -57,12 +57,12 @@ export async function generateBarcodes(input: { size: string; count: number; lab
   const { start } = await reserveSeqRange('rewardBarcode', input.count);
 
   const codes: PrintableBarcode[] = [];
-  const docs: Pick<IRewardBarcode, 'serial' | 'codeHash' | 'size' | 'batchLabel' | 'createdBy'>[] = [];
+  const docs: Pick<IRewardBarcode, 'serial' | 'codeHash' | 'size' | 'batchLabel' | 'createdBy' | 'status'>[] = [];
   for (let i = 0; i < input.count; i++) {
     const code = generateRewardCode();
     const serial = nextRewardSerial(start + i);
     codes.push({ serial, size, code });
-    docs.push({ serial, codeHash: hashRewardCode(code), size, batchLabel: label, createdBy: input.adminId });
+    docs.push({ serial, codeHash: hashRewardCode(code), size, batchLabel: label, createdBy: input.adminId, status: 'INACTIVE' });
   }
   await RewardBarcode.insertMany(docs, { ordered: true });
   await audit({ action: 'REWARD_BARCODES_GENERATED', actorType: 'ADMIN', actorId: input.adminId, refType: 'BARCODE_RUN', refId: label, meta: { size, count: input.count, firstSerial: codes[0].serial, lastSerial: codes[codes.length - 1].serial } });
@@ -75,21 +75,49 @@ export async function barcodeSummary() {
     { $sort: { createdAt: -1 } },
     { $limit: 300 },
   ]);
-  const map = new Map<string, { batchLabel: string; size: string; firstSerial: string; lastSerial: string; createdAt: Date; ACTIVE: number; CLAIMED: number; VOID: number }>();
+  const map = new Map<string, { batchLabel: string; size: string; firstSerial: string; lastSerial: string; createdAt: Date; INACTIVE: number; ACTIVE: number; CLAIMED: number; VOID: number }>();
   for (const r of rows) {
     const key = `${r._id.batchLabel}|${r._id.size}`;
-    const cur = map.get(key) ?? { batchLabel: r._id.batchLabel, size: r._id.size, firstSerial: r.first, lastSerial: r.last, createdAt: r.createdAt, ACTIVE: 0, CLAIMED: 0, VOID: 0 };
-    cur[r._id.status as 'ACTIVE' | 'CLAIMED' | 'VOID'] += r.count;
+    const cur = map.get(key) ?? { batchLabel: r._id.batchLabel, size: r._id.size, firstSerial: r.first, lastSerial: r.last, createdAt: r.createdAt, INACTIVE: 0, ACTIVE: 0, CLAIMED: 0, VOID: 0 };
+    cur[r._id.status as 'INACTIVE' | 'ACTIVE' | 'CLAIMED' | 'VOID'] += r.count;
     if (r.first < cur.firstSerial) cur.firstSerial = r.first;
     if (r.last > cur.lastSerial) cur.lastSerial = r.last;
     map.set(key, cur);
   }
-  return [...map.values()].map((b) => ({ ...b, total: b.ACTIVE + b.CLAIMED + b.VOID }));
+  return [...map.values()].map((b) => ({ ...b, total: b.INACTIVE + b.ACTIVE + b.CLAIMED + b.VOID }));
+}
+
+/** Activates a printed sticker after an admin scans it. The plain code is never stored. */
+export async function activateBarcode(rawCode: string, adminId: string) {
+  const code = parseRewardCode(rawCode);
+  if (!code) throw ApiError.badRequest('Scan a valid painter reward sticker.');
+  const barcode = await RewardBarcode.findOne({ codeHash: hashRewardCode(code) }).lean<IRewardBarcode | null>();
+  if (!barcode) throw ApiError.badRequest(INVALID_CODE);
+
+  if (barcode.status === 'ACTIVE') return { serial: barcode.serial, size: barcode.size, alreadyActive: true };
+  if (barcode.status === 'CLAIMED') throw ApiError.conflict('This sticker has already been claimed and cannot be activated again.');
+  if (barcode.status === 'VOID') throw ApiError.badRequest('This sticker has been cancelled and cannot be activated.');
+
+  const activated = await RewardBarcode.findOneAndUpdate(
+    { _id: barcode._id, status: 'INACTIVE' },
+    { $set: { status: 'ACTIVE' } },
+    { new: true }
+  ).lean<IRewardBarcode | null>();
+  if (!activated) {
+    const latest = await RewardBarcode.findById(barcode._id).lean<IRewardBarcode | null>();
+    if (latest?.status === 'ACTIVE') return { serial: latest.serial, size: latest.size, alreadyActive: true };
+    if (latest?.status === 'CLAIMED') throw ApiError.conflict('This sticker has already been claimed and cannot be activated again.');
+    if (latest?.status === 'VOID') throw ApiError.badRequest('This sticker has been cancelled and cannot be activated.');
+    throw ApiError.conflict('This sticker could not be activated. Please scan it again.');
+  }
+
+  await audit({ action: 'REWARD_BARCODE_ACTIVATED', actorType: 'ADMIN', actorId: adminId, refType: 'REWARD_BARCODE', refId: activated.serial, meta: { size: activated.size } });
+  return { serial: activated.serial, size: activated.size, alreadyActive: false };
 }
 
 /** Cancels an unused sticker (lost / damaged / wrong sheet). A claimed one cannot be voided. */
 export async function voidBarcode(serial: string, reason: string, adminId: string) {
-  const b = await RewardBarcode.findOneAndUpdate({ serial, status: 'ACTIVE' }, { $set: { status: 'VOID', voidReason: reason } }, { new: true }).lean();
+  const b = await RewardBarcode.findOneAndUpdate({ serial, status: { $in: ['INACTIVE', 'ACTIVE'] } }, { $set: { status: 'VOID', voidReason: reason } }, { new: true }).lean();
   if (!b) {
     const exists = await RewardBarcode.exists({ serial });
     throw exists ? ApiError.conflict('Only an unused sticker can be cancelled.') : ApiError.notFound('Sticker not found.');
@@ -105,6 +133,7 @@ async function findUsableBarcode(rawCode: string): Promise<IRewardBarcode> {
   if (!code) throw ApiError.badRequest(INVALID_CODE);
   const barcode = await RewardBarcode.findOne({ codeHash: hashRewardCode(code) }).lean<IRewardBarcode | null>();
   if (!barcode) throw ApiError.badRequest(INVALID_CODE);
+  if (barcode.status === 'INACTIVE') throw ApiError.conflict('This sticker has not been activated yet. Please contact the shop.');
   if (barcode.status === 'CLAIMED') throw ApiError.conflict('This reward has already been claimed.');
   if (barcode.status === 'VOID') throw ApiError.badRequest('This reward sticker is no longer valid.');
   return barcode;

@@ -6,7 +6,7 @@ import { RewardBarcode } from '../models/RewardBarcode';
 import { RewardClaim } from '../models/RewardClaim';
 import { parsePagination, paginate } from '../utils/pagination';
 import { audit } from '../services/audit.service';
-import { barcodeSummary, generateBarcodes, listRates, upsertRate, voidBarcode } from '../services/reward.service';
+import { activateBarcode, barcodeSummary, generateBarcodes, listRates, upsertRate, voidBarcode } from '../services/reward.service';
 import { adminRetryClaim, syncClaim } from '../services/rewardPayout.service';
 import { gateway } from '../services/payoutGateway.service';
 
@@ -32,6 +32,9 @@ export const generate = asyncHandler(async (req: Request, res: Response) => {
 });
 export const summary = asyncHandler(async (_req: Request, res: Response) => {
   res.json({ success: true, data: await barcodeSummary() });
+});
+export const activateSticker = asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await activateBarcode(req.body.code, req.user!.id) });
 });
 export const voidSticker = asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await voidBarcode(req.body.serial, req.body.reason, req.user!.id) });
@@ -102,7 +105,7 @@ export const stats = asyncHandler(async (_req: Request, res: Response) => {
     Painter.countDocuments({}),
     RewardClaim.aggregate<{ count: number; total: number }>([{ $match: { createdAt: { $gte: startOfDayIST() } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$amountPaise' } } }]),
   ]);
-  const st = { ACTIVE: 0, CLAIMED: 0, VOID: 0 } as Record<string, number>;
+  const st = { INACTIVE: 0, ACTIVE: 0, CLAIMED: 0, VOID: 0 } as Record<string, number>;
   for (const s of stickers) st[s._id] = s.count;
   const by = (s: string) => claims.find((c) => c._id === s);
   const needsReview = await RewardClaim.countDocuments({ status: 'QUEUED', needsReview: true });

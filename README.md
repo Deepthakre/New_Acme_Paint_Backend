@@ -84,7 +84,7 @@ src/
 - Painter reward programme (sticker QR -> automatic UPI payout) — see `REWARD_MODULE.md`:
   - `POST /rewards/otp/send|verify` (mobile OTP -> short session token), `POST /rewards/check`, `POST /rewards/claim`, `GET /rewards/claims`, `POST /rewards/claims/:id/retry`
   - `POST /webhooks/payout` (HMAC-verified RazorpayX callback)
-  - Admin (`/admin/rewards/*`): `rates`, `barcodes/generate|summary|void`, `claims`, `claims/:id/retry|check`, `painters`, `stats`
+  - Admin (`/admin/rewards/*`): `rates`, `barcodes/generate|summary|activate|void`, `claims`, `claims/:id/retry|check`, `painters`, `stats`
 - `POST /vouchers/send-otp`, `POST /vouchers/redeem`, `GET /vouchers/:dealer`
 - `GET /dashboard/stats`
 - `GET /verify?qr=...` — public, rate-limited, checks the HMAC signature server-side

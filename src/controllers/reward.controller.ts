@@ -8,7 +8,7 @@ import { PainterOtp } from '../models/PainterOtp';
 import { sendOtpSms } from '../services/sms.service';
 import { checkCode, claimReward, listClaimsForMobile, messageFor } from '../services/reward.service';
 import { retryFailedClaim } from '../services/rewardPayout.service';
-import { PAINTER_SESSION_SECONDS, signPainterToken } from '../utils/painterToken';
+import { PAINTER_SESSION_SECONDS, signPainterToken, signDeviceToken, isTrustedDevice } from '../utils/painterToken';
 
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_RESEND_MS = 30 * 1000;
@@ -26,14 +26,25 @@ function deviceIdFrom(req: Request): string | null {
   return v && /^[A-Za-z0-9-]{8,64}$/.test(v) ? v : null;
 }
 
-/** Step 1: send a 6-digit OTP to the painter's mobile. */
+const sessionFor = (mobile: string, painter: { name: string; city: string; upiId: string } | null) => ({
+  sessionToken: signPainterToken(mobile),
+  expiresInSeconds: PAINTER_SESSION_SECONDS,
+  painter: painter ? { name: painter.name, city: painter.city, upiId: painter.upiId } : null,
+});
+
+/** Step 1: registered painter on an already verified phone -> session at once. Everyone else gets an OTP. */
 export const sendOtp = asyncHandler(async (req: Request, res: Response) => {
-  const { mobile } = req.body as { mobile: string };
+  const { mobile, deviceToken } = req.body as { mobile: string; deviceToken?: string };
 
   const prior = await PainterOtp.findOne({ mobile }).select('requestedAt').lean();
   if (prior && Date.now() - prior.requestedAt.getTime() < OTP_RESEND_MS) throw ApiError.tooMany('Please wait 30 seconds before requesting another OTP.');
-  const existing = await Painter.findOne({ mobile }).select('status').lean();
+  const existing = await Painter.findOne({ mobile }).select('name city upiId status').lean();
   if (existing?.status === 'BLOCKED') throw ApiError.forbidden('This account has been blocked. Please contact support.');
+  if (existing && isTrustedDevice(deviceToken, mobile)) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data: { sent: false, session: sessionFor(mobile, existing) } });
+    return;
+  }
 
   const otp = String(crypto.randomInt(100000, 1000000));
   const now = new Date();
@@ -75,11 +86,7 @@ export const verifyOtp = asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     success: true,
-    data: {
-      sessionToken: signPainterToken(mobile),
-      expiresInSeconds: PAINTER_SESSION_SECONDS,
-      painter: painter ? { name: painter.name, city: painter.city, upiId: painter.upiId } : null,
-    },
+    data: { ...sessionFor(mobile, painter), deviceToken: signDeviceToken(mobile) },
   });
 });
 

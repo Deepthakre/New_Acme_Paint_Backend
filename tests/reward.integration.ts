@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { connectDb, disconnectDb } from '../src/config/db';
 import { createApp } from '../src/app';
 import { gateway, GatewayRejectedError, GatewayUnknownError } from '../src/services/payoutGateway.service';
-import { upsertRate, generateBarcodes, checkCode, claimReward, voidBarcode, listClaimsForMobile } from '../src/services/reward.service';
+import { upsertRate, generateBarcodes, activateBarcode, checkCode, claimReward, voidBarcode, listClaimsForMobile } from '../src/services/reward.service';
 import { retryFailedClaim, adminRetryClaim, dispatchPayout } from '../src/services/rewardPayout.service';
 import { RewardClaim } from '../src/models/RewardClaim';
 import { RewardBarcode } from '../src/models/RewardBarcode';
@@ -31,9 +31,17 @@ async function main() {
   ok('12 codes + serials', run.codes.length === 12 && run.codes[0].serial === 'RB-000001' && run.codes[11].serial === 'RB-000012');
   ok('serials continue across runs', run4.codes[0].serial === 'RB-000013');
   ok('only hashes stored (no plain code in DB)', (await RewardBarcode.find({}).lean()).every((b: any) => !JSON.stringify(b).includes(run.codes[0].code)));
+  ok('new stickers are inactive', (await RewardBarcode.find({ serial: { $in: [...run.codes, ...run4.codes].map((c) => c.serial) } }).lean()).every((b: any) => b.status === 'INACTIVE'));
   const [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12] = run.codes.map((c) => c.code);
 
-  // ---------- happy path (mock gateway = instant success)
+  // ---------- admin activation -> painter claim (mock gateway = instant success)
+  ok('inactive sticker cannot be checked by painter', (await rejects(checkCode(c1)))?.statusCode === 409);
+  ok('inactive sticker cannot be claimed by painter', (await rejects(claimReward(base('9876543210', c1))))?.statusCode === 409);
+  const activated = await activateBarcode(c1, 'admin');
+  ok('admin activation makes sticker active', !activated.alreadyActive && (await RewardBarcode.findOne({ serial: activated.serial }).lean())?.status === 'ACTIVE');
+  ok('activating an active sticker is idempotent', (await activateBarcode(c1, 'admin')).alreadyActive);
+  await Promise.all([...run.codes.slice(1), ...run4.codes].map((c) => activateBarcode(c.code, 'admin')));
+
   const chk = await checkCode(c1);
   ok('check shows size + amount', chk.size === '20L' && chk.amountPaise === 5000);
   const r1 = await claimReward(base('9876543210', c1));
@@ -120,6 +128,7 @@ async function main() {
   const realCp = gateway.createPayout;
   gateway.createPayout = async () => ({ id: 'pout_q', result: 'PROCESSING', utr: null, failureReason: null });
   const extraCancel = await generateBarcodes({ size: '20L', count: 1, label: 'cancel', adminId: 'admin' });
+  await activateBarcode(extraCancel.codes[0].code, 'admin');
   const q = await claimReward(base('9876543214', extraCancel.codes[0].code));
   await hook('payout.updated', { id: 'pout_q', reference_id: `${q.claimId}-1`, status: 'cancelled' });
   ok('cancelled payout -> FAILED (retryable)', (await RewardClaim.findOne({ id: q.claimId }).lean())?.status === 'FAILED');
@@ -145,6 +154,7 @@ async function main() {
   for (const code of capCodes) { const e = await rejects(claimReward(base(capMobile, code))); res.push(e ? String(e.statusCode) : 'ok'); }
   ok('daily cap: 6 allowed then blocked', res.filter((x) => x === 'ok').length === 6, res.join(','));
   const extra = await generateBarcodes({ size: '20L', count: 1, label: 'cap', adminId: 'admin' });
+  await activateBarcode(extra.codes[0].code, 'admin');
   ok('7th claim same day -> 429', (await rejects(claimReward(base(capMobile, extra.codes[0].code))))?.statusCode === 429);
 
   // ---------- blocked painter
@@ -165,8 +175,12 @@ async function main() {
   ok('PUT rate (₹25.50 -> 2550 paise)', rate.s === 200 && rate.b.data.amountPaise === 2550 && rate.b.data.size === '10L');
   const gen = await j('/admin/rewards/barcodes/generate', { method: 'POST', body: JSON.stringify({ size: '10L', count: 3, label: 'http run' }) });
   ok('generate over HTTP returns codes once', gen.s === 201 && gen.b.data.codes.length === 3);
+  const pendingHttp = await j('/admin/rewards/barcodes/activate', { method: 'POST', body: JSON.stringify({ code: gen.b.data.codes[0].code }) });
+  ok('admin activation over HTTP', pendingHttp.s === 200 && pendingHttp.b.data.serial === gen.b.data.codes[0].serial && !pendingHttp.b.data.alreadyActive);
+  const repeatHttp = await j('/admin/rewards/barcodes/activate', { method: 'POST', body: JSON.stringify({ code: gen.b.data.codes[0].code }) });
+  ok('HTTP activation is idempotent', repeatHttp.s === 200 && repeatHttp.b.data.alreadyActive);
   const sum = await j('/admin/rewards/barcodes/summary');
-  ok('summary groups by run', sum.s === 200 && sum.b.data.some((r: any) => r.batchLabel === 'http run' && r.total === 3 && r.ACTIVE === 3));
+  ok('summary groups inactive and active stickers by run', sum.s === 200 && sum.b.data.some((r: any) => r.batchLabel === 'http run' && r.total === 3 && r.INACTIVE === 2 && r.ACTIVE === 1));
   const cl = await j('/admin/rewards/claims?status=PAID&limit=5');
   ok('claims list + pagination', cl.s === 200 && cl.b.data.length > 0 && cl.b.pagination.totalItems >= 6, `items=${cl.b.pagination?.totalItems}`);
   const srch = await j('/admin/rewards/claims?search=ramesh');

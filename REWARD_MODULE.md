@@ -2,15 +2,16 @@
 
 ## Flow
 1. **Admin → Dashboard → Painter Rewards → Reward rates**: set ₹ reward per bucket size (20L, 10L, 4L, 1L …).
-2. **Generate & print**: choose size + quantity → *Print* (50×50 mm, one sticker per page) or download CSV.
-3. Stick the printed sticker **inside** the paint bucket.
-4. Painter opens bucket, scans sticker (phone camera) → site opens → **mobile OTP** → sees reward amount → enters **name, city, UPI ID** → confirms.
-5. Server atomically marks the sticker used, creates a claim and **sends the money to the UPI ID via RazorpayX** — nobody presses anything.
-6. Result arrives by webhook (and a background job re-checks missed ones / retries unfinished ones every minute).
+2. **Generate & print**: choose size + quantity → *Print* (50×50 mm, one sticker per page) or download CSV. New stickers are inactive.
+3. Admin scans each printed sticker in **Activate stickers** (camera or barcode scanner gun). Only activated stickers can be claimed. Cancel unused/lost stickers from **Printed stickers**.
+4. Put the activated sticker **inside** the paint bucket.
+5. Painter opens bucket, scans sticker (phone camera) → site opens → **mobile OTP** → sees reward amount → enters **name, city, UPI ID** → confirms.
+6. Server atomically marks the sticker used, creates a claim and **sends the money to the UPI ID via RazorpayX** — nobody presses anything.
+7. Result arrives by webhook (and a background job re-checks missed ones / retries unfinished ones every minute).
    Wrong UPI ID → claim shows *Failed*; painter fixes UPI on the same page (or Admin presses Retry).
 
 ## Safety built in
-- Secret code: 60-bit random + checksum; DB stores only its HMAC. One sticker = one claim (unique DB index + atomic update; tested with 8 simultaneous scans → 1 wins).
+- Secret code: 60-bit random + checksum; DB stores only its HMAC. New stickers start inactive; admin activation and painter claiming are atomic status transitions. One sticker = one claim (unique DB index + atomic update; tested with 8 simultaneous scans → 1 wins).
 - Gateway idempotency key `<claimId>-<attempt>` → a retry can never pay twice. Timeouts never mark a claim failed — it is retried.
 - Webhook: HMAC-verified raw body; late/duplicate/other-attempt events ignored.
 - Limits: 10 check/claim per 10 min per mobile, 30/min per IP, `REWARD_MAX_CLAIMS_PER_DAY` per mobile, `PAYOUT_MAX_PAISE` per reward. Admin can block a painter.
@@ -28,7 +29,7 @@
 6. Print 1 test sticker, scan with a phone, claim with a real small amount.
 
 ## Tests
-`npm run test:reward` — integration test (needs MongoDB **replica set** in `MONGO_URI`, uses mock gateway). 51 checks: claim, race, void, failures, timeouts, webhooks, admin API.
+`npm run test:reward` — integration test (needs MongoDB **replica set** in `MONGO_URI`, uses mock gateway). Checks claim, activation, race, void, failures, timeouts, webhooks, and admin API.
 
 ## What was removed
 Campaigns/budget, fraud-hold queue, wallet ledger + withdrawals, admin notifications, painter login/refresh cookie, "type bucket PRD id" step.

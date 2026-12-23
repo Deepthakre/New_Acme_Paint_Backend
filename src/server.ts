@@ -1,10 +1,10 @@
-import './config/dns'; // must be first
 import { createApp } from './app';
 import { connectDb, disconnectDb } from './config/db';
 import { env } from './config/env';
 import { logger } from './utils/logger';
 import { startPayoutJob, stopPayoutJob } from './services/rewardPayout.service';
-
+import dns from 'node:dns';
+dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 async function main() {
   await connectDb();

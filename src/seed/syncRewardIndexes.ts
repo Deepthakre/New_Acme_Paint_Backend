@@ -5,7 +5,6 @@
  *
  * The unique indexes (sticker code hash, one claim per sticker, one painter per mobile) are what make double-claims impossible.
  */
-import '../config/dns';
 import { connectDb, disconnectDb } from '../config/db';
 import { Painter } from '../models/Painter';
 import { RewardRate } from '../models/RewardRate';

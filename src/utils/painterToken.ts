@@ -24,3 +24,22 @@ export function verifyPainterToken(token: string): PainterTokenPayload {
   if (p.typ !== 'painter-session' || !/^\d{10}$/.test(p.sub)) throw new Error('bad token');
   return p;
 }
+
+/**
+ * Long-lived "this phone already proved this mobile by OTP" token. It is NOT a session: it is only accepted
+ * by /otp/send, which then starts a session without an SMS. A different key keeps the two token types apart.
+ */
+const DEVICE_KEY = `${env.JWT_ACCESS_SECRET}:painter-device`;
+
+export function signDeviceToken(mobile: string): string {
+  return jwt.sign({ sub: mobile }, DEVICE_KEY, { expiresIn: '180d' });
+}
+
+export function isTrustedDevice(token: string | undefined, mobile: string): boolean {
+  if (!token) return false;
+  try {
+    return (jwt.verify(token, DEVICE_KEY) as { sub?: string }).sub === mobile;
+  } catch {
+    return false;
+  }
+}
