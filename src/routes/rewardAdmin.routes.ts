@@ -6,6 +6,7 @@ import {
   setRateSchema,
   generateBarcodesSchema,
   activateBarcodeSchema,
+  activeBarcodesQuerySchema,
   voidBarcodeSchema,
   adminClaimsQuerySchema,
   adminPaintersQuerySchema,
@@ -26,6 +27,7 @@ router.put('/rates', validate({ body: setRateSchema }), admin.setRate);
 // Stickers (barcodes): make, summary, cancel
 router.post('/barcodes/generate', validate({ body: generateBarcodesSchema }), admin.generate);
 router.get('/barcodes/summary', admin.summary);
+router.get('/barcodes/active', validate({ query: activeBarcodesQuerySchema }), admin.listActiveBarcodes);
 router.post('/barcodes/activate', validate({ body: activateBarcodeSchema }), admin.activateSticker);
 router.post('/barcodes/void', validate({ body: voidBarcodeSchema }), admin.voidSticker);
 

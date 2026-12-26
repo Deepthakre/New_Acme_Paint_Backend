@@ -40,7 +40,7 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
     username: { type: String, required: true, unique: true, trim: true, lowercase: true, index: true, minlength: 3, maxlength: 40 },
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: ROLES, required: true, index: true },
-    name: { type: String, required: true, trim: true, maxlength: 120 },
+    name: { type: String, required: true, trim: true, maxlength: 150 },
     mobile: { type: String, trim: true, match: [/^\d{10}$/, 'Mobile number must be 10 digits'] },
     businessName: { type: String, trim: true, maxlength: 150 },
     owner: { type: String, trim: true, maxlength: 120 },

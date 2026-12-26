@@ -10,6 +10,15 @@ const passwordSchema = z
   .regex(/[A-Za-z]/, 'Password must contain at least one letter.')
   .regex(/[0-9]/, 'Password must contain at least one number.');
 
+const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3, 'Username must be at least 3 characters.')
+  .max(40)
+  .regex(/^[a-z0-9._-]+$/i, 'Username can only contain letters, numbers, dots, underscores and hyphens.');
+const mobileSchema = z.string().trim().regex(/^\d{10}$/, 'Mobile number must be 10 digits.');
+
 export const loginSchema = z.object({
   username: z.string().trim().min(1).max(40),
   password: z.string().min(1).max(128),
@@ -19,22 +28,12 @@ export const loginSchema = z.object({
 export const registerSchema = z
   .object({
     role: roleEnum,
-    username: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .min(3, 'Username must be at least 3 characters.')
-      .max(40)
-      .regex(/^[a-z0-9._-]+$/i, 'Username can only contain letters, numbers, dots, underscores and hyphens.'),
+    username: usernameSchema,
     password: passwordSchema,
     businessName: z.string().trim().max(150).optional(),
     owner: z.string().trim().max(120).optional(),
     fullName: z.string().trim().max(120).optional(),
-    mobile: z
-      .string()
-      .trim()
-      .regex(/^\d{10}$/, 'Mobile number must be 10 digits.')
-      .optional(),
+    mobile: mobileSchema.optional(),
     address: z.string().trim().max(300).optional(),
   })
   .superRefine((data, ctx) => {
@@ -48,3 +47,12 @@ export const registerSchema = z
       ctx.addIssue({ code: 'custom', message: 'This role cannot self-register.', path: ['role'] });
     }
   });
+
+export const salesRepDealerRegistrationSchema = z.object({
+  username: usernameSchema,
+  password: passwordSchema,
+  businessName: z.string().trim().min(1, 'Business name is required.').max(150),
+  owner: z.string().trim().min(1, 'Owner name is required.').max(120),
+  mobile: mobileSchema,
+  address: z.string().trim().min(1, 'Business address is required.').max(300),
+});

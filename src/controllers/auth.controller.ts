@@ -48,6 +48,26 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json({ success: true, data: { user: user.toJSON(), accessToken } });
 });
 
+export const registerDealerForSalesRep = asyncHandler(async (req: Request, res: Response) => {
+  const { username, password, businessName, owner, mobile, address } = req.body;
+
+  const existing = await User.findOne({ username }).select('_id').lean();
+  if (existing) throw ApiError.conflict('That username is already taken.');
+
+  const user = await User.create({
+    username,
+    passwordHash: await hashPassword(password),
+    role: 'dealer',
+    name: businessName,
+    businessName,
+    owner,
+    mobile,
+    address,
+  });
+
+  res.status(201).json({ success: true, data: user.toJSON() });
+});
+
 export const login = asyncHandler(async (req: Request, res: Response) => {
   const { username, password, role } = req.body;
 

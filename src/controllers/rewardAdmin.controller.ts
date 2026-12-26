@@ -33,6 +33,17 @@ export const generate = asyncHandler(async (req: Request, res: Response) => {
 export const summary = asyncHandler(async (_req: Request, res: Response) => {
   res.json({ success: true, data: await barcodeSummary() });
 });
+export const listActiveBarcodes = asyncHandler(async (req: Request, res: Response) => {
+  const q = req.query as unknown as { page: number; limit: number };
+  const filter = { status: 'ACTIVE' };
+  const params = parsePagination({ page: q.page, limit: q.limit, sort: '-updatedAt' });
+  const result = await paginate(
+    RewardBarcode.find(filter).select('serial size batchLabel status updatedAt'),
+    RewardBarcode.countDocuments(filter),
+    params
+  );
+  res.json({ success: true, ...result });
+});
 export const activateSticker = asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await activateBarcode(req.body.code, req.user!.id) });
 });

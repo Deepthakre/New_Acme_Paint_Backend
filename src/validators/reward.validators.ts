@@ -42,6 +42,10 @@ export const voidBarcodeSchema = z.object({
   reason: z.string().trim().min(3, 'Give a short reason.').max(200),
 });
 export const activateBarcodeSchema = z.object({ code: codeSchema });
+export const activeBarcodesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
 export const adminClaimsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
