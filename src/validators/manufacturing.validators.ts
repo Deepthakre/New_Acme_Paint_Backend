@@ -21,3 +21,7 @@ export const startBatchSchema = z
 
 export const batchIdParamSchema = z.object({ batchId: z.string().trim().min(1) });
 export const cartonIdParamSchema = z.object({ cartonId: z.string().trim().min(1) });
+export const bucketIdParamSchema = z.object({ bucketId: z.string().trim().min(1).max(80) });
+export const replaceQrSchema = z.object({
+  reason: z.string().trim().min(3, 'Give a short reason.').max(200),
+});

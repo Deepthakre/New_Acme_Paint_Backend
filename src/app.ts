@@ -5,6 +5,7 @@ import hpp from 'hpp';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
+import swaggerUi from 'swagger-ui-express';
 import { corsOrigins, isProd } from './config/env';
 import { apiRateLimiter } from './middleware/rateLimiters';
 import { sanitizeInput } from './middleware/sanitize';
@@ -14,6 +15,21 @@ import apiRoutes from './routes';
 
 export function createApp(): Express {
   const app = express();
+
+  const openApiSpec = {
+    openapi: '3.0.3',
+    info: {
+      title: 'ACME Paints API',
+      version: '1.0.0',
+      description: 'Authentication, manufacturing, warehouse, dealer, sales, dashboard, and reward APIs.',
+    },
+    servers: [{ url: '/api' }],
+    components: {
+      securitySchemes: {
+        bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+      },
+    },
+  };
 
   // Behind a reverse proxy (nginx/render/heroku) in production, so
   // req.ip / rate limiting reflect the real client IP from X-Forwarded-For.
@@ -55,6 +71,8 @@ export function createApp(): Express {
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use(cookieParser());
   app.use(compression());
+
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
 
   // ---------- HARDENING ----------
   app.use(sanitizeInput); // strip NoSQL-injection operators from body/params

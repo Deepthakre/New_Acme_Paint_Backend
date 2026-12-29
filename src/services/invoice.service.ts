@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose';
 import { Batch } from '../models/Batch';
 import { LedgerEntry, type IInvoiceLineItem } from '../models/LedgerEntry';
 import { nextSeq } from '../models/Counter';
@@ -20,15 +21,17 @@ export async function generateInvoiceForUnits({
   dealer,
   units,
   note,
+  session,
 }: {
   dealer: string;
   units: Array<{ product: string; size: string; batchId: string }>;
   note: string;
+  session?: ClientSession;
 }) {
   if (!units.length) return null;
 
   const batchIds = [...new Set(units.map((u) => u.batchId))];
-  const batches = await Batch.find({ id: { $in: batchIds } }).lean();
+  const batches = await Batch.find({ id: { $in: batchIds } }).session(session ?? null).lean();
   const mrpByBatch = new Map(batches.map((b) => [b.id, b.mrp]));
 
   const groups = new Map<string, IInvoiceLineItem>();
@@ -45,22 +48,24 @@ export async function generateInvoiceForUnits({
 
   const gst = Math.round(subtotal * GST_RATE * 100) / 100;
   const total = Math.round((subtotal + gst) * 100) / 100;
-  const invoiceSeq = await nextSeq('invoice');
+  const invoiceSeq = await nextSeq('invoice', 1, session);
   const invoiceId = nextInvoiceId(invoiceSeq);
 
-  const entry = await LedgerEntry.create({
-    dealer,
-    type: 'CHARGE',
-    amount: total,
-    note,
-    subtotal,
-    gst,
-    gstRate: GST_RATE,
-    items,
-    invoiceId,
-    date: now(),
-  });
-
+  const [entry] = await LedgerEntry.create(
+    [{
+      dealer,
+      type: 'CHARGE',
+      amount: total,
+      note,
+      subtotal,
+      gst,
+      gstRate: GST_RATE,
+      items,
+      invoiceId,
+      date: now(),
+    }],
+    { session }
+  );
   return entry;
 }
 

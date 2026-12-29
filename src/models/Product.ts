@@ -17,7 +17,9 @@ export interface IProduct {
   size: string;
   status: ProductStatus;
   active: boolean;
+  qrVersion?: number;
   holder: string;
+  dealer?: string;
   cartonId: string | null;
   log: ILogEntry[];
   invoiceId?: string;
@@ -44,7 +46,9 @@ const schema = new Schema<IProduct>(
     size: { type: String, required: true },
     status: { type: String, enum: ['FACTORY', 'TRANSIT', 'DEALER', 'SOLD', 'RETURNED'], default: 'FACTORY', index: true },
     active: { type: Boolean, default: false, index: true },
+    qrVersion: { type: Number, min: 0, default: 0 },
     holder: { type: String, required: true, index: true },
+    dealer: { type: String, index: true },
     cartonId: { type: String, default: null, index: true },
     log: { type: [logEntrySchema], default: [] },
     invoiceId: { type: String },
@@ -59,10 +63,11 @@ schema.index({ batchId: 1, status: 1, active: 1 });
 schema.index({ status: 1, holder: 1 });
 
 schema.set('toJSON', {
-  transform: (_d, ret: any) => {
-    delete ret._id;
-    delete ret.__v;
-    return ret;
+  transform: (_d, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    delete json._id;
+    delete json.__v;
+    return json;
   },
 });
 

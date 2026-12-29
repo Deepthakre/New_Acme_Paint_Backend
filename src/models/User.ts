@@ -1,6 +1,7 @@
 import { Schema, model, type HydratedDocument, type Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { env } from '../config/env';
+import { publicMongoJson } from '../utils/mongoJson';
 
 export type Role = 'admin' | 'warehouse' | 'dealer' | 'salesrep' | 'customer';
 export const ROLES: Role[] = ['admin', 'warehouse', 'dealer', 'salesrep', 'customer'];
@@ -69,15 +70,15 @@ export async function hashPassword(plain: string): Promise<string> {
 // Never leak the hash or lockout bookkeeping in API responses.
 userSchema.set('toJSON', {
   virtuals: true,
-  transform: (_doc, ret: any) => {
-    ret.id = String(ret._id);
-    delete ret._id;
-    delete ret.__v;
-    delete ret.passwordHash;
-    delete ret.failedLoginAttempts;
-    delete ret.lockUntil;
-    delete ret.tokenVersion;
-    return ret;
+  transform: (_doc, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    json.id = String(json._id);
+    publicMongoJson(_doc, json);
+    delete json.passwordHash;
+    delete json.failedLoginAttempts;
+    delete json.lockUntil;
+    delete json.tokenVersion;
+    return json;
   },
 });
 

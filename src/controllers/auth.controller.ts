@@ -24,6 +24,9 @@ function issueTokens(res: Response, user: { id: string; role: 'admin' | 'warehou
 
 export const register = asyncHandler(async (req: Request, res: Response) => {
   const { role, username, password, businessName, owner, fullName, mobile, address } = req.body;
+  if (role !== 'dealer' && role !== 'customer') {
+    throw ApiError.forbidden('Sales Rep accounts must be created by an administrator.');
+  }
 
   const existing = await User.findOne({ username }).lean();
   if (existing) throw ApiError.conflict('That username is already taken.');
@@ -31,18 +34,26 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
   const passwordHash = await hashPassword(password);
   const name = role === 'dealer' ? businessName || '' : fullName || '';
 
-  const user = await User.create({
-    username,
-    passwordHash,
-    role,
-    name,
-    mobile,
-    businessName: role === 'dealer' ? businessName : undefined,
-    owner: role === 'dealer' ? owner : undefined,
-    address: role === 'dealer' ? address : undefined,
-    target: role === 'salesrep' ? 0 : undefined,
-    dealers: role === 'salesrep' ? [] : undefined,
-  });
+  let user;
+  try {
+    user = await User.create({
+      username,
+      passwordHash,
+      role,
+      name,
+      mobile,
+      businessName: role === 'dealer' ? businessName : undefined,
+      owner: role === 'dealer' ? owner : undefined,
+      address: role === 'dealer' ? address : undefined,
+      target: role === 'salesrep' ? 0 : undefined,
+      dealers: role === 'salesrep' ? [] : undefined,
+    });
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) {
+      throw ApiError.conflict('That username is already taken.');
+    }
+    throw err;
+  }
 
   const accessToken = issueTokens(res, { id: String(user._id), role: user.role, username: user.username, tokenVersion: user.tokenVersion });
   res.status(201).json({ success: true, data: { user: user.toJSON(), accessToken } });
@@ -63,6 +74,25 @@ export const registerDealerForSalesRep = asyncHandler(async (req: Request, res: 
     owner,
     mobile,
     address,
+  });
+
+  res.status(201).json({ success: true, data: user.toJSON() });
+});
+
+export const registerSalesRep = asyncHandler(async (req: Request, res: Response) => {
+  const { username, password, fullName, mobile } = req.body;
+
+  const existing = await User.findOne({ username }).select('_id').lean();
+  if (existing) throw ApiError.conflict('That username is already taken.');
+
+  const user = await User.create({
+    username,
+    passwordHash: await hashPassword(password),
+    role: 'salesrep',
+    name: fullName,
+    mobile,
+    target: 0,
+    dealers: [],
   });
 
   res.status(201).json({ success: true, data: user.toJSON() });

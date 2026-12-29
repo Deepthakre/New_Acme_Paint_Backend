@@ -4,7 +4,7 @@ import { Product } from '../models/Product';
 import { ProductCatalogItem } from '../models/ProductCatalogItem';
 import { AccessoryItem } from '../models/AccessoryItem';
 import { Batch } from '../models/Batch';
-import { verifyQrString, extractScannedId } from '../utils/ids';
+import { verifyQrString, extractScannedId, extractScannedQr } from '../utils/ids';
 import { COMPANY_INFO } from '../config/companyInfo';
 
 /**
@@ -16,7 +16,7 @@ import { COMPANY_INFO } from '../config/companyInfo';
  * rather than silently falling through to a lookup-by-id.
  */
 export const verifyProduct = asyncHandler(async (req: Request, res: Response) => {
-  const qrString = String(req.query.qr || req.params.qrString || '').trim();
+  const qrString = extractScannedQr(String(req.query.qr || req.params.qrString || '').trim());
   const hasSig = qrString.includes('.');
 
   if (hasSig) {
@@ -29,6 +29,12 @@ export const verifyProduct = asyncHandler(async (req: Request, res: Response) =>
   const bareId = extractScannedId(qrString);
   const p = await Product.findOne({ $or: [{ qr: bareId }, { qrString }] }).lean();
   if (!p) return res.json({ success: true, data: { found: false } });
+  if ((p.qrVersion ?? 0) > 0 && !hasSig) {
+    return res.json({ success: true, data: { found: false, reason: 'replaced_qr' } });
+  }
+  if (hasSig && qrString !== p.qrString) {
+    return res.json({ success: true, data: { found: false, reason: 'replaced_qr' } });
+  }
 
   const [catalogItem, acc, batch] = await Promise.all([
     ProductCatalogItem.findOne({ name: p.product }).lean(),
@@ -53,7 +59,7 @@ export const verifyProduct = asyncHandler(async (req: Request, res: Response) =>
     success: true,
     data: {
       found: true,
-      product: p,
+      product: { qr: p.qr, product: p.product, size: p.size, status: p.status, active: p.active },
       master,
       manufacturingDate: batch?.manufacturingDate || null,
       mrp: batch?.mrp || null,

@@ -21,7 +21,7 @@ export const addAccessoryItem = asyncHandler(async (req: Request, res: Response)
 });
 
 export const updateAccessoryItem = asyncHandler(async (req: Request, res: Response) => {
-  const item = await AccessoryItem.findOneAndUpdate({ sku: req.params.sku }, req.body, { new: true, runValidators: true });
+  const item = await AccessoryItem.findOneAndUpdate({ sku: req.params.sku }, req.body, { returnDocument: 'after', runValidators: true });
   if (!item) throw ApiError.notFound('Item not found.');
   res.json({ success: true, data: item.toJSON() });
 });
@@ -30,7 +30,7 @@ export const stockInAccessory = asyncHandler(async (req: Request, res: Response)
   const item = await AccessoryItem.findOneAndUpdate(
     { sku: req.params.sku },
     { $inc: { stock: req.body.qty } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!item) throw ApiError.notFound('Item not found.');
   res.json({ success: true, data: item.toJSON() });
@@ -44,7 +44,7 @@ export const sellAccessory = asyncHandler(async (req: Request, res: Response) =>
   const item = await AccessoryItem.findOneAndUpdate(
     { sku: req.params.sku, stock: { $gte: qty } },
     { $inc: { stock: -qty } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!item) {
     const existing = await AccessoryItem.findOne({ sku: req.params.sku }).lean();

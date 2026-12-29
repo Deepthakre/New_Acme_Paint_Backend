@@ -6,6 +6,7 @@ import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { applyGatewayResult, parseRef } from '../services/rewardPayout.service';
 import { mapRazorpayStatus } from '../services/payoutGateway.service';
+import { RewardWebhookEvent } from '../models/RewardWebhookEvent';
 
 function signatureMatches(raw: Buffer, provided: string | undefined, secret: string): boolean {
   if (!provided) return false;
@@ -35,6 +36,18 @@ export const payoutWebhook = asyncHandler(async (req: Request, res: Response) =>
   const entity = req.body?.payload?.payout?.entity as Record<string, any> | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
   if (!event.startsWith('payout.') || !entity) return res.json({ success: true, data: { ignored: true } }); // acknowledge unknown events so the gateway stops retrying
 
+  const eventId = String(req.body?.event_id ?? `${event}:${entity.id ?? ''}:${entity.status ?? ''}`);
+  const alreadyApplied = await RewardWebhookEvent.findOne({ eventId }).select('_id').lean();
+  if (alreadyApplied) return res.json({ success: true, data: { duplicate: true } });
+  try {
+    await RewardWebhookEvent.create({ eventId, event, gatewayPayoutId: String(entity.id ?? '') });
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) {
+      return res.json({ success: true, data: { duplicate: true } });
+    }
+    throw err;
+  }
+
   const ref = parseRef(String(entity.reference_id ?? ''));
   if (!ref) return res.json({ success: true, data: { ignored: true } }); // not one of ours
 
@@ -51,6 +64,7 @@ export const payoutWebhook = asyncHandler(async (req: Request, res: Response) =>
     payout: { id: String(entity.id ?? ''), result, utr: typeof entity.utr === 'string' ? entity.utr : null, failureReason: result === 'FAILED' ? reason : null },
     actorType: 'WEBHOOK',
     actorId: 'razorpayx',
+    reversed: event === 'payout.reversed',
   });
   res.json({ success: true, data: { ok: true } });
 });

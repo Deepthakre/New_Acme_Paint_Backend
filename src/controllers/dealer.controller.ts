@@ -2,15 +2,16 @@ import type { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import { Product } from '../models/Product';
-import { LedgerEntry } from '../models/LedgerEntry';
+import { LedgerEntry, type LedgerEntryType } from '../models/LedgerEntry';
 import { Order } from '../models/Order';
 import { User } from '../models/User';
 import { parsePagination, paginate } from '../utils/pagination';
 import { nowStr } from '../services/invoice.service';
+import { findScannedBucket } from '../services/productQr.service';
 
 export const getDealerStock = asyncHandler(async (req: Request, res: Response) => {
   const params = parsePagination(req.query as Record<string, unknown>);
-  const filter = { status: 'DEALER', holder: req.params.dealer };
+  const filter = { status: 'DEALER' as const, holder: req.params.dealer };
   const result = await paginate(Product.find(filter), Product.countDocuments(filter), params);
   res.json({ success: true, ...result });
 });
@@ -25,42 +26,47 @@ export const getInvoiceById = asyncHandler(async (req: Request, res: Response) =
 
 export const sellToCustomer = asyncHandler(async (req: Request, res: Response) => {
   const { qr, dealer, customerName } = req.body;
-  const p = await Product.findOne({ qr });
-  if (!p) throw ApiError.notFound('QR not found.');
-  if (p.status !== 'DEALER' || p.holder !== dealer) throw ApiError.badRequest('This unit is not in your dealer stock.');
-  p.status = 'SOLD';
-  p.log.push({ event: `SOLD to ${customerName || 'Walk-in Customer'}`, who: dealer, time: nowStr() });
-  p.holder = customerName || 'Walk-in Customer';
-  await p.save();
-  res.json({ success: true, data: p.toJSON() });
+  const product = await findScannedBucket(qr);
+  const sold = await Product.findOneAndUpdate(
+    { _id: product._id, status: 'DEALER', holder: dealer, dealer },
+    {
+      $set: { status: 'SOLD', holder: customerName || 'Walk-in Customer' },
+      $push: { log: { event: `SOLD to ${customerName || 'Walk-in Customer'}`, who: dealer, time: nowStr(), ts: Date.now() } },
+    },
+    { returnDocument: 'after', runValidators: true }
+  );
+  if (!sold) throw ApiError.conflict('This unit is no longer in your dealer stock.');
+  res.json({ success: true, data: sold.toJSON() });
 });
 
 export const processReturn = asyncHandler(async (req: Request, res: Response) => {
   const { qr, reason, condition, dealer } = req.body;
-  const p = await Product.findOne({ qr });
-  if (!p) throw ApiError.notFound('QR not found.');
-  p.status = condition === 'resellable' ? 'DEALER' : 'RETURNED';
-  p.holder = dealer;
-  p.log.push({ event: `RETURNED (${reason}, ${condition})`, who: dealer, time: nowStr() });
-  await p.save();
-  res.json({ success: true, data: p.toJSON() });
+  const product = await findScannedBucket(qr);
+  const returned = await Product.findOneAndUpdate(
+    { _id: product._id, status: 'SOLD', dealer },
+    {
+      $set: { status: condition === 'resellable' ? 'DEALER' : 'RETURNED', holder: dealer },
+      $push: { log: { event: `RETURNED (${reason}, ${condition})`, who: dealer, time: nowStr() } },
+    },
+    { returnDocument: 'after', runValidators: true }
+  );
+  if (!returned) throw ApiError.conflict('Only a bucket sold by your dealer account can be returned.');
+  res.json({ success: true, data: returned.toJSON() });
 });
 
 export const listKnownDealerNames = asyncHandler(async (_req: Request, res: Response) => {
-  const [dealerUsers, dealerOrders] = await Promise.all([
-    User.find({ role: 'dealer' }).select('businessName').lean(),
-    Order.distinct('dealer'),
-  ]);
-  const names = new Set<string>();
-  dealerUsers.forEach((u) => u.businessName && names.add(u.businessName));
-  dealerOrders.forEach((d) => names.add(d));
+  const dealerUsers = await User.find({ role: 'dealer' }).select('businessName').lean();
+  const names = new Set(dealerUsers.map((user) => user.businessName).filter(Boolean) as string[]);
   res.json({ success: true, data: [...names] });
 });
 
 async function computeDealerBalance(dealer: string) {
-  const entries = await LedgerEntry.find({ dealer }).lean();
-  const billed = entries.filter((l) => l.type === 'CHARGE').reduce((s, l) => s + l.amount, 0);
-  const paid = entries.filter((l) => l.type === 'PAYMENT').reduce((s, l) => s + l.amount, 0);
+  const totals = await LedgerEntry.aggregate<{ _id: LedgerEntryType; total: number }>([
+    { $match: { dealer } },
+    { $group: { _id: '$type', total: { $sum: '$amount' } } },
+  ]);
+  const billed = totals.find((row) => row._id === 'CHARGE')?.total ?? 0;
+  const paid = totals.find((row) => row._id === 'PAYMENT')?.total ?? 0;
   return { billed, paid, outstanding: billed - paid };
 }
 
@@ -97,8 +103,24 @@ export const getAllDealersPaymentStatus = asyncHandler(async (req: Request, res:
   const params = parsePagination(req.query as Record<string, unknown>);
   const dealerUsers = await User.find({ role: 'dealer' }).select('businessName').lean();
   const names = [...new Set(dealerUsers.map((u) => u.businessName).filter(Boolean))] as string[];
+  const ledgerTotals = names.length
+    ? await LedgerEntry.aggregate<{ _id: { dealer: string; type: LedgerEntryType }; total: number }>([
+        { $match: { dealer: { $in: names } } },
+        { $group: { _id: { dealer: '$dealer', type: '$type' }, total: { $sum: '$amount' } } },
+      ])
+    : [];
+  const totalsByDealer = new Map<string, { billed: number; paid: number }>();
+  for (const row of ledgerTotals) {
+    const totals = totalsByDealer.get(row._id.dealer) ?? { billed: 0, paid: 0 };
+    if (row._id.type === 'CHARGE') totals.billed = row.total;
+    if (row._id.type === 'PAYMENT') totals.paid = row.total;
+    totalsByDealer.set(row._id.dealer, totals);
+  }
 
-  const rows = await Promise.all(names.map(async (dealer) => ({ dealer, ...(await computeDealerBalance(dealer)) })));
+  const rows = names.map((dealer) => {
+    const { billed, paid } = totalsByDealer.get(dealer) ?? { billed: 0, paid: 0 };
+    return { dealer, billed, paid, outstanding: billed - paid };
+  });
   const { page, limit } = params;
   const start = (page - 1) * limit;
   const pageData = rows.slice(start, start + limit);

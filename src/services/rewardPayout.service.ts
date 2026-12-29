@@ -2,9 +2,11 @@ import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { ApiError } from '../utils/ApiError';
 import { Painter } from '../models/Painter';
+import { Product } from '../models/Product';
 import { RewardClaim, type IRewardClaim } from '../models/RewardClaim';
 import { audit } from './audit.service';
 import { gateway, GatewayRejectedError, type GatewayPayout } from './payoutGateway.service';
+import { runInTransaction } from '../utils/txn';
 
 /**
  * AUTOMATIC PAYOUT ENGINE
@@ -40,7 +42,7 @@ export async function dispatchPayout(claimId: string): Promise<IRewardClaim | nu
   const claim = await RewardClaim.findOneAndUpdate(
     { id: claimId, status: 'QUEUED', $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] },
     { $set: { nextAttemptAt: new Date(now.getTime() + LEASE_MS) }, $inc: { attempts: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean<IRewardClaim | null>();
   if (!claim) return RewardClaim.findOne({ id: claimId }).lean<IRewardClaim | null>(); // someone else has it, or it is not QUEUED
 
@@ -113,21 +115,52 @@ interface ApplyInput {
   payout: GatewayPayout;
   actorType: 'SYSTEM' | 'WEBHOOK' | 'ADMIN';
   actorId: string;
+  reversed?: boolean;
 }
 
 /** Idempotent: replaying the same result changes nothing. Returns true when something changed. */
 export async function applyGatewayResult(input: ApplyInput): Promise<boolean> {
-  const { claimId, payoutSeq, payout, actorType, actorId } = input;
+  const { claimId, payoutSeq, payout, actorType, actorId, reversed = false } = input;
   const base = { id: claimId, payoutSeq };
   let changed = false;
 
   if (payout.result === 'PAID') {
-    const r = await RewardClaim.updateOne(
-      { ...base, status: { $in: ['QUEUED', 'PROCESSING'] } },
-      { $set: { status: 'PAID', utr: payout.utr, gatewayPayoutId: payout.id || null, paidAt: new Date(), failureReason: null, nextAttemptAt: null, needsReview: false } }
-    );
-    changed = r.modifiedCount > 0;
-    if (changed) await audit({ action: 'REWARD_PAID', actorType, actorId, refType: 'REWARD_CLAIM', refId: claimId, meta: { utr: payout.utr, gatewayPayoutId: payout.id } });
+    changed = await runInTransaction(async (session) => {
+      const paidClaim = await RewardClaim.findOneAndUpdate(
+        { ...base, status: { $in: ['QUEUED', 'PROCESSING'] } },
+        { $set: { status: 'PAID', utr: payout.utr, gatewayPayoutId: payout.id || null, paidAt: new Date(), failureReason: null, nextAttemptAt: null, needsReview: false } },
+        { returnDocument: 'after', session }
+      ).lean<IRewardClaim | null>();
+      if (!paidClaim) return false;
+
+      if (paidClaim.bucketId) {
+        const bucket = await Product.findOneAndUpdate(
+          { qr: paidClaim.bucketId, status: { $ne: 'SOLD' } },
+          {
+            $set: { status: 'SOLD', holder: paidClaim.painterName },
+            $push: {
+              log: {
+                event: `SOLD to ${paidClaim.painterName} (reward paid)`,
+                who: paidClaim.dealer || 'Painter Rewards',
+                time: new Date().toISOString(),
+                ts: Date.now(),
+              },
+            },
+          },
+          { returnDocument: 'after', session }
+        ).select('_id').lean();
+
+        if (!bucket && !(await Product.exists({ qr: paidClaim.bucketId }).session(session ?? null))) {
+          logger.error('Paid reward claim references a missing bucket', { claimId, bucketId: paidClaim.bucketId });
+        }
+      }
+
+      await audit(
+        { action: 'REWARD_PAID', actorType, actorId, refType: 'REWARD_CLAIM', refId: claimId, meta: { utr: payout.utr, gatewayPayoutId: payout.id } },
+        session
+      );
+      return true;
+    });
   } else if (payout.result === 'PROCESSING') {
     const r = await RewardClaim.updateOne(
       { ...base, status: 'QUEUED' },
@@ -135,9 +168,9 @@ export async function applyGatewayResult(input: ApplyInput): Promise<boolean> {
     );
     changed = r.modifiedCount > 0;
   } else {
-    // FAILED / REVERSED. A reversal can arrive AFTER "processed" (the bank sent the money back), so PAID is allowed here too.
+    // Only an explicit bank reversal may move an already-paid claim back to FAILED.
     const r = await RewardClaim.updateOne(
-      { ...base, status: { $in: ['QUEUED', 'PROCESSING', 'PAID'] } },
+      { ...base, status: { $in: reversed ? ['QUEUED', 'PROCESSING', 'PAID'] : ['QUEUED', 'PROCESSING'] } },
       { $set: { status: 'FAILED', failureReason: payout.failureReason ?? 'Payout failed', nextAttemptAt: null, needsReview: false } }
     );
     changed = r.modifiedCount > 0;
@@ -162,7 +195,7 @@ export async function retryFailedClaim(input: { claimId: string; mobile: string;
       $set: { status: 'QUEUED', upiId, fundAccountId: null, gatewayPayoutId: null, utr: null, failureReason: null, nextAttemptAt: null, attempts: 0, needsReview: false },
       $inc: { payoutSeq: 1 },
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean<IRewardClaim | null>();
   if (!moved) throw ApiError.conflict('This reward is already being processed.');
 

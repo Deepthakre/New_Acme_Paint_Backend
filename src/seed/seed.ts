@@ -1,5 +1,5 @@
-/* eslint-disable no-console */
 import { connectDb, disconnectDb } from '../config/db';
+import { env } from '../config/env';
 import { User, hashPassword } from '../models/User';
 import { ProductCatalogItem } from '../models/ProductCatalogItem';
 import { AccessoryItem } from '../models/AccessoryItem';
@@ -32,9 +32,9 @@ async function upsertUser(data: {
   await User.findOneAndUpdate(
     { username: data.username },
     { $set: { ...data, passwordHash }, $setOnInsert: { tokenVersion: 0 } },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
-  console.log(`  ✓ ${data.role.padEnd(9)} ${data.username} / ${data.password}`);
+  console.log(`  ✓ ${data.role.padEnd(9)} ${data.username}`);
 }
 
 // ---------- FULL PRODUCT (PAINT) CATALOG ----------
@@ -198,34 +198,39 @@ async function seedAccessories() {
 
 async function seed() {
   await connectDb();
-  console.log('Seeding demo accounts (username / password):');
-
-  await upsertUser({ username: 'admin', password: 'Admin@123', role: 'admin', name: 'Admin' });
-  await upsertUser({ username: 'warehouse', password: 'Warehouse@123', role: 'warehouse', name: 'Warehouse Staff' });
-  await upsertUser({
-    username: 'dealer1',
-    password: 'Dealer@123',
-    role: 'dealer',
-    name: 'Sharma Hardware & Paints',
-    businessName: 'Sharma Hardware & Paints',
-    owner: 'Ramesh Sharma',
-    address: 'MG Road, Nagpur',
-    mobile: '9876543210',
-  });
-  await upsertUser({
-    username: 'salesrep1',
-    password: 'SalesRep@123',
-    role: 'salesrep',
-    name: 'Anita Deshmukh',
-    mobile: '9876500001',
-  });
-  await upsertUser({
-    username: 'customer1',
-    password: 'Customer@123',
-    role: 'customer',
-    name: 'Test Customer',
-    mobile: '9876500002',
-  });
+  if (env.NODE_ENV === 'production') {
+    console.log('Skipping demo account creation in production.');
+  } else if (env.SEED_DEMO_ACCOUNTS === 'true') {
+    console.log('Seeding local demo accounts:');
+    await upsertUser({ username: 'admin', password: 'Admin@123', role: 'admin', name: 'Admin' });
+    await upsertUser({ username: 'warehouse', password: 'Warehouse@123', role: 'warehouse', name: 'Warehouse Staff' });
+    await upsertUser({
+      username: 'dealer1',
+      password: 'Dealer@123',
+      role: 'dealer',
+      name: 'Sharma Hardware & Paints',
+      businessName: 'Sharma Hardware & Paints',
+      owner: 'Ramesh Sharma',
+      address: 'MG Road, Nagpur',
+      mobile: '9876543210',
+    });
+    await upsertUser({
+      username: 'salesrep1',
+      password: 'SalesRep@123',
+      role: 'salesrep',
+      name: 'Anita Deshmukh',
+      mobile: '9876500001',
+    });
+    await upsertUser({
+      username: 'customer1',
+      password: 'Customer@123',
+      role: 'customer',
+      name: 'Test Customer',
+      mobile: '9876500002',
+    });
+  } else {
+    console.log('Skipping demo accounts. Set SEED_DEMO_ACCOUNTS=true only for an isolated local/test database.');
+  }
 
   await seedCatalog();
   await seedAccessories();

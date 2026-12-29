@@ -27,7 +27,7 @@ export const loginSchema = z.object({
 
 export const registerSchema = z
   .object({
-    role: roleEnum,
+    role: z.enum(['dealer', 'customer']),
     username: usernameSchema,
     password: passwordSchema,
     businessName: z.string().trim().max(150).optional(),
@@ -40,13 +40,17 @@ export const registerSchema = z
     if (data.role === 'dealer' && !data.businessName) {
       ctx.addIssue({ code: 'custom', message: 'Business name is required for dealer accounts.', path: ['businessName'] });
     }
-    if ((data.role === 'salesrep' || data.role === 'customer') && !data.fullName) {
+    if (data.role === 'customer' && !data.fullName) {
       ctx.addIssue({ code: 'custom', message: 'Full name is required.', path: ['fullName'] });
     }
-    if (data.role === 'admin' || data.role === 'warehouse') {
-      ctx.addIssue({ code: 'custom', message: 'This role cannot self-register.', path: ['role'] });
-    }
   });
+
+export const salesRepRegistrationSchema = z.object({
+  username: usernameSchema,
+  password: passwordSchema,
+  fullName: z.string().trim().min(1, 'Full name is required.').max(120),
+  mobile: mobileSchema,
+});
 
 export const salesRepDealerRegistrationSchema = z.object({
   username: usernameSchema,

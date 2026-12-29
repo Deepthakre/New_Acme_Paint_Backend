@@ -7,6 +7,7 @@ import { nextSeq } from '../models/Counter';
 import { nextOrderId, nextInvoiceId } from '../utils/ids';
 import { parsePagination, paginate } from '../utils/pagination';
 import { GST_RATE, nowStr } from '../services/invoice.service';
+import { runInTransaction } from '../utils/txn';
 
 export const listOrders = asyncHandler(async (req: Request, res: Response) => {
   const params = parsePagination(req.query as Record<string, unknown>);
@@ -34,7 +35,7 @@ export const placeOrder = asyncHandler(async (req: Request, res: Response) => {
   const order = await Order.create({
     id: nextOrderId(orderSeq),
     dealer,
-    items: items.map((it: any) => ({
+    items: items.map((it: IOrderItem) => ({
       product: it.product,
       size: it.size,
       qty: Number(it.qty),
@@ -54,31 +55,48 @@ export const placeOrder = asyncHandler(async (req: Request, res: Response) => {
 
 export const decideOrder = asyncHandler(async (req: Request, res: Response) => {
   const { decision } = req.body;
-  const order = await Order.findOne({ id: req.params.orderId });
-  if (!order) throw ApiError.notFound('Order not found.');
-  if (order.status !== 'PENDING') throw ApiError.conflict(`Order is already ${order.status.toLowerCase()}.`);
+  const order = await runInTransaction(async (session) => {
+    const pendingOrder = await Order.findOne({ id: req.params.orderId, status: 'PENDING' }).session(session ?? null);
+    if (!pendingOrder) {
+      const exists = await Order.exists({ id: req.params.orderId }).session(session ?? null);
+      if (!exists) throw ApiError.notFound('Order not found.');
+      throw ApiError.conflict('This order has already been processed.');
+    }
 
-  order.status = decision === 'approve' ? 'DISPATCHED' : 'REJECTED';
+    const status = decision === 'approve' ? 'DISPATCHED' : 'REJECTED';
+    const invoiceTotal = decision === 'approve' ? pendingOrder.total : null;
+    let invoiceId: string | null = null;
+    if (invoiceTotal !== null && invoiceTotal > 0) {
+      invoiceId = nextInvoiceId(await nextSeq('invoice', 1, session));
+    }
 
-  if (decision === 'approve' && order.total) {
-    const invoiceSeq = await nextSeq('invoice');
-    const invoiceId = nextInvoiceId(invoiceSeq);
-    await LedgerEntry.create({
-      dealer: order.dealer,
-      type: 'CHARGE',
-      amount: order.total,
-      note: `Invoice for order ${order.id}`,
-      subtotal: order.subtotal,
-      gst: order.gst,
-      gstRate: GST_RATE,
-      items: order.items.map((it) => ({ product: it.product, size: it.size, mrp: it.mrp ?? 0, qty: it.qty })),
-      invoiceId,
-      orderId: order.id,
-      date: nowStr(),
-    });
-    order.invoiceId = invoiceId;
-  }
+    const updated = await Order.findOneAndUpdate(
+      { id: pendingOrder.id, status: 'PENDING' },
+      { $set: { status, invoiceId } },
+      { returnDocument: 'after', runValidators: true, session }
+    );
+    if (!updated) throw ApiError.conflict('This order has already been processed.');
 
-  await order.save();
+    if (invoiceId && invoiceTotal !== null) {
+      await LedgerEntry.create(
+        [{
+          dealer: pendingOrder.dealer,
+          type: 'CHARGE',
+          amount: invoiceTotal,
+          note: `Invoice for order ${pendingOrder.id}`,
+          subtotal: pendingOrder.subtotal,
+          gst: pendingOrder.gst,
+          gstRate: GST_RATE,
+          items: pendingOrder.items.map((it) => ({ product: it.product, size: it.size, mrp: it.mrp ?? 0, qty: it.qty })),
+          invoiceId,
+          orderId: pendingOrder.id,
+          date: nowStr(),
+        }],
+        session ? { session } : {}
+      );
+    }
+
+    return updated;
+  });
   res.json({ success: true, data: order.toJSON() });
 });

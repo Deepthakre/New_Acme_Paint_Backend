@@ -13,6 +13,8 @@ export interface IRewardClaim {
   id: string; // RC-YYYY-xxxxxx
   barcodeId: Types.ObjectId;
   barcodeSerial: string;
+  bucketId?: string;
+  dealer?: string;
   size: string;
   amountPaise: number;
 
@@ -51,6 +53,8 @@ const schema = new Schema<IRewardClaim>(
     // unique => one sticker can only ever produce ONE claim, enforced by the database itself.
     barcodeId: { type: Schema.Types.ObjectId, required: true, unique: true },
     barcodeSerial: { type: String, required: true, index: true },
+    bucketId: { type: String, required: true, unique: true, sparse: true },
+    dealer: { type: String, index: true },
     size: { type: String, required: true },
     amountPaise: {
       type: Number,
@@ -82,10 +86,11 @@ schema.index({ mobile: 1, createdAt: -1 });
 schema.index({ status: 1, nextAttemptAt: 1 });
 
 schema.set('toJSON', {
-  transform: (_d, ret: any) => {
-    delete ret._id;
-    delete ret.__v;
-    return ret;
+  transform: (_d, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    delete json._id;
+    delete json.__v;
+    return json;
   },
 });
 

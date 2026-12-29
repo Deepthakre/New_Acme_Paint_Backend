@@ -25,7 +25,7 @@ export const addCatalogItem = asyncHandler(async (req: Request, res: Response) =
 });
 
 export const updateCatalogItem = asyncHandler(async (req: Request, res: Response) => {
-  const item = await ProductCatalogItem.findOneAndUpdate({ itemCode: req.params.itemCode }, req.body, { new: true, runValidators: true });
+  const item = await ProductCatalogItem.findOneAndUpdate({ itemCode: req.params.itemCode }, req.body, { returnDocument: 'after', runValidators: true });
   if (!item) throw ApiError.notFound('Product not found.');
   res.json({ success: true, data: item.toJSON() });
 });

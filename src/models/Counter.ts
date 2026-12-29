@@ -1,4 +1,4 @@
-import { Schema, model } from 'mongoose';
+import { Schema, model, type ClientSession } from 'mongoose';
 
 export type CounterName = 'product' | 'carton' | 'batch' | 'accSku' | 'order' | 'invoice' | 'voucher' | 'painter' | 'rewardBarcode' | 'rewardClaim';
 
@@ -21,11 +21,11 @@ const Counter = model<ICounter>('Counter', counterSchema);
  * under concurrent requests — two warehouse staff starting a batch at the
  * same instant can never receive the same batch id.
  */
-export async function nextSeq(name: CounterName, incrementBy = 1): Promise<number> {
+export async function nextSeq(name: CounterName, incrementBy = 1, session?: ClientSession): Promise<number> {
   const doc = await Counter.findByIdAndUpdate(
     name,
     { $inc: { seq: incrementBy } },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after', session }
   ).lean();
   return doc!.seq;
 }

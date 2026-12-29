@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { ZodTypeAny } from 'zod';
+import { ZodError, type ZodTypeAny } from 'zod';
 import { ApiError } from '../utils/ApiError';
 
 interface ValidateSchemas {
@@ -21,8 +21,8 @@ export function validate({ body, query, params }: ValidateSchemas) {
       if (query) req.query = query.parse(req.query) as typeof req.query;
       if (params) req.params = params.parse(req.params) as typeof req.params;
       next();
-    } catch (err: any) {
-      const details = err?.errors ?? err?.issues ?? undefined;
+    } catch (err: unknown) {
+      const details = err instanceof ZodError ? err.issues : undefined;
       next(ApiError.badRequest('Validation failed.', details));
     }
   };

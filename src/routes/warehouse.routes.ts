@@ -10,7 +10,7 @@ import {
   forceConfirmSchema,
 } from '../validators/warehouse.validators';
 import { paginationQuerySchema } from '../validators/common.validators';
-import { requireAuth, requireRole, optionalAuth, enforceOwnDealer } from '../middleware/auth';
+import { requireAuth, requireRole, enforceOwnDealer } from '../middleware/auth';
 
 const router = Router();
 
@@ -18,7 +18,7 @@ const router = Router();
 // scanning shipments) so it only requires auth, not a specific role.
 router.get('/products', requireAuth, requireRole('admin', 'warehouse'), validate({ query: paginationQuerySchema }), ctrl.listProducts);
 router.get('/products/full-log', requireAuth, requireRole('admin', 'warehouse'), validate({ query: paginationQuerySchema }), ctrl.getFullProductLog);
-router.get('/products/:qr', optionalAuth, validate({ params: qrParamSchema }), ctrl.getProductByQr);
+router.get('/products/:qr', requireAuth, requireRole('admin', 'warehouse', 'dealer', 'salesrep'), validate({ params: qrParamSchema }), ctrl.getProductByQr);
 
 router.post('/products/activate', requireAuth, requireRole('admin'), validate({ body: qrRefSchema }), ctrl.activateScan);
 router.post('/products/:qr/deactivate', requireAuth, requireRole('admin'), validate({ params: qrParamSchema }), ctrl.deactivateProduct);
@@ -43,6 +43,6 @@ router.get(
   validate({ query: paginationQuerySchema }),
   ctrl.getPendingDeliveries
 );
-router.post('/receive/force-confirm', requireAuth, requireRole('admin'), validate({ body: forceConfirmSchema }), ctrl.forceConfirmDelivery);
+router.post('/receive/force-confirm', requireAuth, requireRole('admin', 'warehouse'), validate({ body: forceConfirmSchema }), ctrl.forceConfirmDelivery);
 
 export default router;

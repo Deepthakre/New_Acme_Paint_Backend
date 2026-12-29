@@ -5,8 +5,10 @@ import * as admin from '../controllers/rewardAdmin.controller';
 import {
   setRateSchema,
   generateBarcodesSchema,
+  generateBatchBarcodesSchema,
   activateBarcodeSchema,
   activeBarcodesQuerySchema,
+  adminBarcodesQuerySchema,
   voidBarcodeSchema,
   adminClaimsQuerySchema,
   adminPaintersQuerySchema,
@@ -26,6 +28,8 @@ router.put('/rates', validate({ body: setRateSchema }), admin.setRate);
 
 // Stickers (barcodes): make, summary, cancel
 router.post('/barcodes/generate', validate({ body: generateBarcodesSchema }), admin.generate);
+router.post('/barcodes/generate-for-batch', validate({ body: generateBatchBarcodesSchema }), admin.generateForBatch);
+router.get('/barcodes', validate({ query: adminBarcodesQuerySchema }), admin.listBarcodes);
 router.get('/barcodes/summary', admin.summary);
 router.get('/barcodes/active', validate({ query: activeBarcodesQuerySchema }), admin.listActiveBarcodes);
 router.post('/barcodes/activate', validate({ body: activateBarcodeSchema }), admin.activateSticker);

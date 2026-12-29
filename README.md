@@ -13,43 +13,32 @@ A secure, production-grade REST API for the `Paint_Tracking_typescript` frontend
 
 ## Getting started
 
-```bash
-cd backend
-cp .env.example .env      # then fill in real secrets — see below
+The backend requires Node.js 20.19.0 or newer (Mongoose 9 requirement).
+
+```powershell
+Copy-Item .env.example .env
 npm install
-npm run seed               # creates demo accounts + starter catalog
-npm run dev                 # http://localhost:5000
+npm run seed
+npm run dev
 ```
+
+Replace the example secrets in `.env` before starting. The seed script never creates demo accounts by default and always skips them in production. To create local demo accounts, set `SEED_DEMO_ACCOUNTS=true` only when using an isolated local/test database; catalog data can still be seeded without demo accounts.
 
 ### Required `.env` values
 
-Everything is documented in `.env.example`. The two things you MUST change before running anywhere but your own laptop:
+The required settings are listed in `.env.example`. Replace the example secrets before running the backend:
 
 - `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` / `QR_SIGNING_SECRET` — generate with `openssl rand -hex 32` (or 64). The app refuses to start with short/missing secrets.
 - `MONGO_URI` — point at your MongoDB instance (Atlas, local, Docker — anything).
+- `DIOTP_API_KEY` — DiOTP API key; keep it in the backend `.env` only, never in the frontend or a `VITE_` variable.
 
-### Demo accounts (created by `npm run seed`)
-
-| Role      | Username    | Password       |
-|-----------|-------------|----------------|
-| admin     | admin       | Admin@123      |
-| warehouse | warehouse   | Warehouse@123  |
-| dealer    | dealer1     | Dealer@123     |
-| salesrep  | salesrep1   | SalesRep@123   |
-| customer  | customer1   | Customer@123   |
+Production admin and warehouse accounts must be provisioned with unique credentials through your deployment's secure account-provisioning process.
 
 ## Wiring up the frontend
 
 1. In the frontend project, install axios: `npm install axios`.
 2. Add `VITE_API_URL=http://localhost:5000/api` to the frontend's `.env`.
-3. A ready-made client already exists at `src/lib/apiClient.ts` in your frontend folder — it exports the **exact same function names and signatures** as `src/lib/dataService.ts` (login, register, listBatches, startBatch, verifyProduct, …), just backed by real `axios` calls to this API instead of `localStorage`. Swap the import in each page:
-   ```ts
-   // before
-   import * as ds from '../lib/dataService';
-   // after
-   import * as ds from '../lib/apiClient';
-   ```
-   No other page code needs to change.
+3. The frontend's `src/lib/apiClient.ts` is the typed Axios client for this API. Pages use its API methods for manufacturing, warehouse, dashboard, and rewards workflows.
 4. Existing pages get real backend data as flat arrays (via an internal `getAll()` helper that pages through the API automatically) so nothing else breaks. When you're ready to add real pagination controls (page numbers, "load more", etc.) to a specific screen, use the `paged.*` helpers exported from the same file instead — they return `{ data, pagination }` for that one page.
 
 ## Project layout
@@ -71,9 +60,9 @@ src/
 
 ## API surface (all under `/api`)
 
-- `POST /auth/register`, `POST /auth/login` (rate-limited), `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
+- `POST /auth/register` (dealer/customer), `POST /auth/salesreps` (admin-only), `POST /auth/login` (rate-limited), `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
 - `GET/POST/PUT/DELETE /catalog` — product master data
-- `GET/POST /manufacturing/batches`, `GET /manufacturing/batches/:id/labels`, `GET /manufacturing/cartons/:id`, `GET /manufacturing/batches/activation-summary`
+- `GET/POST /manufacturing/batches`, `GET /manufacturing/batches/:id/labels`, `GET /manufacturing/cartons/:id`, `GET /manufacturing/batches/activation-summary`, `POST /manufacturing/buckets/:bucketId/replace-qr`
 - `GET /warehouse/products`, `POST /warehouse/products/activate`, `POST /warehouse/products/:qr/deactivate`
 - `GET /warehouse/dispatch/overview`, `POST /warehouse/dispatch/by-quantity|scan|confirm-scan`
 - `POST /warehouse/receive/confirm|force-confirm`, `GET /warehouse/receive/shortages|pending-deliveries`
@@ -82,18 +71,19 @@ src/
 - `GET /ledger`, `GET /ledger/:dealer`, `POST /ledger/charge|payment`
 - `GET/POST/PUT /accessories`, `POST /accessories/:sku/stock-in|sell`
 - Painter reward programme (sticker QR -> automatic UPI payout) — see `REWARD_MODULE.md`:
-  - `POST /rewards/otp/send|verify` (mobile OTP -> short session token), `POST /rewards/check`, `POST /rewards/claim`, `GET /rewards/claims`, `POST /rewards/claims/:id/retry`
+  - `POST /rewards/otp/send|resend|verify` (mobile OTP -> short session token), `POST /rewards/check`, `POST /rewards/claim`, `GET /rewards/claims`, `POST /rewards/claims/:id/retry`
   - `POST /webhooks/payout` (HMAC-verified RazorpayX callback)
-  - Admin (`/admin/rewards/*`): `rates`, `barcodes/generate|summary|activate|void`, `claims`, `claims/:id/retry|check`, `painters`, `stats`
+  - Admin (`/admin/rewards/*`): `rates`, `barcodes/generate|generate-for-batch|summary|activate|void`, `claims`, `claims/:id/retry|check`, `painters`, `stats`
 - `POST /vouchers/send-otp`, `POST /vouchers/redeem`, `GET /vouchers/:dealer`
-- `GET /dashboard/stats`
+- `GET /dashboard/stats`, `GET /dashboard/manufacturer-tracking`
 - `GET /verify?qr=...` — public, rate-limited, checks the HMAC signature server-side
 
 ## Notes / production checklist
 
 - Rate limiters use express-rate-limit's in-memory store, correct for a single instance. If you scale to multiple instances/containers behind a load balancer, swap in a shared store (e.g. `rate-limit-redis`) so the login limit is enforced globally, not per-instance.
-- `startBatch` reserves ID ranges via atomic Mongo counters, so concurrent batch starts never collide — but the batch of inserts itself isn't wrapped in a multi-document transaction (those require a replica-set Mongo deployment). If you deploy on Atlas or a replica set, wrapping `startBatch`/`confirmReceipt`/`forceConfirmDelivery` in a `mongoose.startSession()` transaction is a natural next step.
-- Voucher OTP: `POST /vouchers/send-otp` (dealer, authenticated) sends a 6-digit code to the dealer's own registered mobile; only an HMAC is stored, it expires in 5 minutes, allows 5 attempts and is single-use. `POST /vouchers/redeem` verifies it server-side and caps the discount at `VOUCHER_MAX_DISCOUNT`. Delivery lives in `src/services/sms.service.ts` — it logs the code in development and returns an error in production until you wire in a real SMS provider (Twilio, MSG91, etc.).
+- Batch creation, dispatch, receipt, manual delivery confirmation, reward claiming, and marking a bucket sold after a paid reward use MongoDB transactions. Production must use a replica set; development on a standalone MongoDB explicitly falls back without transaction guarantees.
+- Production disables Mongoose `autoIndex`. Run `npm run db:indexes` during deployment to create all declared model indexes; resolve any duplicate legacy data before applying unique indexes.
+- Painter and voucher OTPs use DiOTP from `src/services/sms.service.ts`: DiOTP generates, sends, and verifies the code. The backend stores only the provider request ID and request metadata, enforces its own expiry, cooldown, and rate limits, and never logs OTP values. Missing configuration or provider failures return an error. Painter resend starts a fresh DiOTP send with an idempotency key after the 30-second cooldown.
 - Dealers can only read/act on their own dealer account (`enforceOwnDealer` in `middleware/auth.ts`).
 - `POST /auth/logout` no longer needs a valid access token; it uses the refresh cookie. Set `COOKIE_SAMESITE` if the frontend is on a different site.
 - CORS is locked to `CORS_ORIGINS` in `.env` — add every real frontend origin (including your production domain) there.

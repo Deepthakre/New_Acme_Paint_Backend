@@ -37,6 +37,11 @@ export const generateBarcodesSchema = z.object({
   count: z.coerce.number().int().min(1).max(1000),
   label: z.string().trim().max(60).optional().default(''),
 });
+export const generateBatchBarcodesSchema = z.object({
+  batchId: z.string().trim().min(1).max(80),
+  count: z.coerce.number().int().min(1).max(1000).optional().default(1000),
+  label: z.string().trim().max(60).optional().default(''),
+});
 export const voidBarcodeSchema = z.object({
   serial: z.string().trim().regex(/^RB-\d{6,}$/, 'Serial looks like RB-000123.'),
   reason: z.string().trim().min(3, 'Give a short reason.').max(200),
@@ -45,6 +50,12 @@ export const activateBarcodeSchema = z.object({ code: codeSchema });
 export const activeBarcodesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+export const adminBarcodesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(['ALL', 'INACTIVE', 'ACTIVE', 'CLAIMED', 'VOID']).default('ALL'),
+  search: z.string().trim().max(60).optional().default(''),
 });
 export const adminClaimsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

@@ -9,6 +9,7 @@ const router = Router();
 
 // Mobile verification (no password, no registration form - details are asked while claiming).
 router.post('/otp/send', painterOtpLimiter, validate({ body: sendOtpSchema }), ctrl.sendOtp);
+router.post('/otp/resend', painterOtpLimiter, validate({ body: sendOtpSchema }), ctrl.resendOtp);
 router.post('/otp/verify', painterAuthLimiter, validate({ body: verifyOtpSchema }), ctrl.verifyOtp);
 
 // Everything below needs the short-lived token from /otp/verify. IP limiter first (cheap), then session, then per-mobile limiter.

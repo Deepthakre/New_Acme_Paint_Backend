@@ -51,10 +51,11 @@ const schema = new Schema<IOrder>(
 );
 
 schema.set('toJSON', {
-  transform: (_d, ret: any) => {
-    delete ret._id;
-    delete ret.__v;
-    return ret;
+  transform: (_d, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    delete json._id;
+    delete json.__v;
+    return json;
   },
 });
 

@@ -32,9 +32,13 @@ const envSchema = z.object({
   LOGIN_RATE_LIMIT_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   API_RATE_LIMIT_WINDOW_MIN: z.coerce.number().int().positive().default(15),
   API_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(300),
+  REDIS_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
 
   // Upper bound for a single loyalty-voucher redemption (rupees).
   VOUCHER_MAX_DISCOUNT: z.coerce.number().positive().default(1000),
+
+  SEED_DEMO_ACCOUNTS: z.enum(['true', 'false']).default('false'),
+  DIOTP_API_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(1).optional()),
 
   // ---- Painter reward programme (barcode -> UPI auto payout) ----
   // 'razorpay' = real money via RazorpayX Payouts. 'mock' = pretends to pay (local testing ONLY - refused in production).
@@ -55,6 +59,14 @@ const envSchema = z.object({
   DEFAULT_PAGE_SIZE: z.coerce.number().int().positive().default(20),
   MAX_PAGE_SIZE: z.coerce.number().int().positive().default(100),
 }).superRefine((v, ctx) => {
+  if (v.NODE_ENV === 'production') {
+    if (v.SEED_DEMO_ACCOUNTS === 'true') {
+      ctx.addIssue({ code: 'custom', path: ['SEED_DEMO_ACCOUNTS'], message: 'Demo accounts cannot be seeded in production.' });
+    }
+    if (!v.DIOTP_API_KEY) {
+      ctx.addIssue({ code: 'custom', path: ['DIOTP_API_KEY'], message: 'DIOTP_API_KEY is required in production.' });
+    }
+  }
   if (v.PAYOUT_PROVIDER === 'razorpay' && v.RAZORPAY_MODE && !v.RAZORPAY_KEY_ID?.startsWith(`rzp_${v.RAZORPAY_MODE}_`)) {
     ctx.addIssue({ code: 'custom', path: ['RAZORPAY_KEY_ID'], message: `RAZORPAY_MODE=${v.RAZORPAY_MODE} needs a key id starting with rzp_${v.RAZORPAY_MODE}_.` });
   }
@@ -71,9 +83,7 @@ const envSchema = z.object({
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
-  // eslint-disable-next-line no-console
   console.error('❌ Invalid environment configuration:');
-  // eslint-disable-next-line no-console
   console.error(parsed.error.flatten().fieldErrors);
   process.exit(1);
 }

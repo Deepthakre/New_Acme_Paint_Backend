@@ -14,6 +14,8 @@ export interface IRewardBarcode {
   serial: string;
   /** HMAC of the secret code inside the QR. The plain code is NEVER stored. */
   codeHash: string;
+  /** Bucket business ID (Product.qr); absent only on legacy standalone coupons. */
+  bucketId?: string;
   /** Bucket size this sticker goes into - decides the reward amount. */
   size: string;
   /** Free-text name of the print run, e.g. "Oct-2026 run 1". */
@@ -31,6 +33,7 @@ const schema = new Schema<IRewardBarcode>(
   {
     serial: { type: String, required: true, unique: true, index: true },
     codeHash: { type: String, required: true, unique: true, index: true },
+    bucketId: { type: String, required: true, unique: true, sparse: true },
     size: { type: String, required: true, index: true },
     batchLabel: { type: String, default: '', index: true },
     status: { type: String, enum: ['INACTIVE', 'ACTIVE', 'CLAIMED', 'VOID'], default: 'INACTIVE', index: true },
@@ -43,11 +46,12 @@ const schema = new Schema<IRewardBarcode>(
 );
 
 schema.set('toJSON', {
-  transform: (_d, ret: any) => {
-    delete ret._id;
-    delete ret.__v;
-    delete ret.codeHash;
-    return ret;
+  transform: (_d, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    delete json._id;
+    delete json.__v;
+    delete json.codeHash;
+    return json;
   },
 });
 

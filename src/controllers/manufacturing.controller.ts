@@ -9,6 +9,8 @@ import { AccessoryItem } from '../models/AccessoryItem';
 import { nextSeq, reserveSeqRange } from '../models/Counter';
 import { nextBatchId, nextCartonId, nextProductId, signPayload } from '../utils/ids';
 import { parsePagination, paginate } from '../utils/pagination';
+import { audit } from '../services/audit.service';
+import { runInTransaction } from '../utils/txn';
 
 function now(): string {
   return new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -36,8 +38,8 @@ export const startBatch = asyncHandler(async (req: Request, res: Response) => {
   const { start: startId, end: endId } = await reserveSeqRange('product', qty);
 
   const cartonRefs: string[] = [];
-  const productDocs: any[] = [];
-  const cartonDocs: any[] = [];
+  const productDocs: Array<Record<string, unknown>> = [];
+  const cartonDocs: Array<Record<string, unknown>> = [];
 
   if (qrMode === 'multi') {
     const perCarton = unitsPerCarton as number;
@@ -98,7 +100,7 @@ export const startBatch = asyncHandler(async (req: Request, res: Response) => {
     AccessoryItem.findOne({ name: product }).lean(),
   ]);
 
-  const batch = await Batch.create({
+  const batchData = {
     id,
     product,
     size,
@@ -113,10 +115,13 @@ export const startBatch = asyncHandler(async (req: Request, res: Response) => {
     uspCode: uspCode || '',
     mrp: Number(mrp),
     cartonRefs,
+  };
+  const batch = await runInTransaction(async (session) => {
+    const [createdBatch] = await Batch.create([batchData], { session });
+    if (cartonDocs.length) await Carton.insertMany(cartonDocs, { ordered: false, session });
+    await Product.insertMany(productDocs, { ordered: false, session });
+    return createdBatch;
   });
-
-  if (cartonDocs.length) await Carton.insertMany(cartonDocs, { ordered: false });
-  await Product.insertMany(productDocs, { ordered: false });
 
   res.status(201).json({ success: true, data: batch.toJSON() });
 });
@@ -155,4 +160,43 @@ export const getBatchActivationSummary = asyncHandler(async (_req: Request, res:
     summary[r._id] = { total: r.total, active: r.active };
   });
   res.json({ success: true, data: summary });
+});
+
+export const replaceBucketQr = asyncHandler(async (req: Request, res: Response) => {
+  const product = await Product.findOne({ qr: req.params.bucketId });
+  if (!product) throw ApiError.notFound('Bucket not found.');
+
+  const replacedAt = new Date();
+  const actor = req.user?.username || 'Manufacturer';
+  const currentVersion = product.qrVersion ?? 0;
+  const nextVersion = currentVersion + 1;
+  const versionFilter = currentVersion === 0
+    ? { $or: [{ qrVersion: 0 }, { qrVersion: { $exists: false } }] }
+    : { qrVersion: currentVersion };
+  const replaced = await Product.findOneAndUpdate(
+    { _id: product._id, ...versionFilter },
+    {
+      $set: { qrVersion: nextVersion, qrString: signPayload(product.qr, nextVersion).qrString },
+      $push: {
+        log: {
+          event: `QR STICKER REPLACED v${nextVersion} — ${req.body.reason}`,
+          who: actor,
+          time: replacedAt.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }),
+          ts: replacedAt.getTime(),
+        },
+      },
+    },
+    { returnDocument: 'after', runValidators: true }
+  );
+  if (!replaced) throw ApiError.conflict('The QR sticker changed while it was being replaced. Refresh and try again.');
+  await audit({
+    action: 'BUCKET_QR_REPLACED',
+    actorType: 'ADMIN',
+    actorId: req.user!.id,
+    refType: 'PRODUCT',
+    refId: replaced.qr,
+    meta: { reason: req.body.reason, qrVersion: nextVersion },
+  });
+
+  res.json({ success: true, data: replaced.toJSON() });
 });

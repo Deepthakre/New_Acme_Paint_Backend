@@ -3,8 +3,6 @@ import { connectDb, disconnectDb } from './config/db';
 import { env } from './config/env';
 import { logger } from './utils/logger';
 import { startPayoutJob, stopPayoutJob } from './services/rewardPayout.service';
-import dns from 'node:dns';
-dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 async function main() {
   await connectDb();
@@ -38,7 +36,9 @@ async function main() {
 }
 
 main().catch((err) => {
-  // eslint-disable-next-line no-console
-  console.error('Fatal startup error:', err);
+  logger.error('Fatal startup error', {
+    message: err instanceof Error ? err.message : String(err),
+    code: (err as { code?: string }).code,
+  });
   process.exit(1);
 });

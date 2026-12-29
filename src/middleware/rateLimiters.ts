@@ -1,6 +1,8 @@
-import rateLimit from 'express-rate-limit';
-import type { Request, Response } from 'express';
+import rateLimit, { type Store } from 'express-rate-limit';
+import { RedisStore } from 'rate-limit-redis';
+import { createClient } from 'redis';
 import { env } from '../config/env';
+import type { Request, Response } from 'express';
 import { ApiError } from '../utils/ApiError';
 
 /**
@@ -9,6 +11,16 @@ import { ApiError } from '../utils/ApiError';
  */
 function rateLimitHandler(_req: Request, _res: Response) {
   throw ApiError.tooMany('Too many attempts. Please wait before trying again.');
+}
+
+let redisStore: Store | undefined;
+if (env.REDIS_URL) {
+  const redisClient = createClient({ url: env.REDIS_URL });
+  redisClient.on('error', (err) => console.error('Redis rate-limit store error:', err));
+  void redisClient.connect();
+  redisStore = new RedisStore({
+    sendCommand: (...args: string[]) => redisClient.sendCommand(args),
+  });
 }
 
 // NOTE ON SCALING: these use express-rate-limit's default in-memory store,
@@ -27,6 +39,7 @@ function rateLimitHandler(_req: Request, _res: Response) {
  * password once isn't punished repeatedly for later correct attempts.
  */
 export const loginRateLimiter = rateLimit({
+  ...(redisStore ? { store: redisStore } : {}),
   windowMs: env.LOGIN_RATE_LIMIT_WINDOW_MIN * 60 * 1000,
   max: env.LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
   standardHeaders: true,
@@ -41,6 +54,7 @@ export const loginRateLimiter = rateLimit({
 
 /** Registration abuse guard — looser than login, but still capped per IP. */
 export const registerRateLimiter = rateLimit({
+  ...(redisStore ? { store: redisStore } : {}),
   windowMs: 60 * 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -71,6 +85,7 @@ export const apiRateLimiter = rateLimit({
 
 /** Painter OTP send: per IP + mobile, so one phone can't be SMS-bombed and one IP can't spray many numbers. */
 export const painterOtpLimiter = rateLimit({
+  ...(redisStore ? { store: redisStore } : {}),
   windowMs: 10 * 60 * 1000,
   max: 5,
   standardHeaders: true,
@@ -81,6 +96,7 @@ export const painterOtpLimiter = rateLimit({
 
 /** Painter OTP verify / refresh: brute-force guard on top of the per-OTP attempt counter. */
 export const painterAuthLimiter = rateLimit({
+  ...(redisStore ? { store: redisStore } : {}),
   windowMs: 10 * 60 * 1000,
   max: 30,
   standardHeaders: true,
@@ -90,6 +106,7 @@ export const painterAuthLimiter = rateLimit({
 
 /** Check / claim / retry: 10 per 10 minutes per verified mobile - stops scripted code guessing. */
 export const claimLimiter = rateLimit({
+  ...(redisStore ? { store: redisStore } : {}),
   windowMs: 10 * 60 * 1000,
   max: 10,
   standardHeaders: true,

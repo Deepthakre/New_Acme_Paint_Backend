@@ -6,7 +6,7 @@ import { RewardBarcode } from '../models/RewardBarcode';
 import { RewardClaim } from '../models/RewardClaim';
 import { parsePagination, paginate } from '../utils/pagination';
 import { audit } from '../services/audit.service';
-import { activateBarcode, barcodeSummary, generateBarcodes, listRates, upsertRate, voidBarcode } from '../services/reward.service';
+import { activateBarcode, barcodeSummary, generateBarcodes, generateBarcodesForBatch, listRates, upsertRate, voidBarcode } from '../services/reward.service';
 import { adminRetryClaim, syncClaim } from '../services/rewardPayout.service';
 import { gateway } from '../services/payoutGateway.service';
 
@@ -30,15 +30,41 @@ export const generate = asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   res.status(201).json({ success: true, data: result });
 });
+export const generateForBatch = asyncHandler(async (req: Request, res: Response) => {
+  const result = await generateBarcodesForBatch({
+    batchId: req.body.batchId,
+    count: req.body.count,
+    label: req.body.label,
+    adminId: req.user!.id,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(201).json({ success: true, data: result });
+});
 export const summary = asyncHandler(async (_req: Request, res: Response) => {
   res.json({ success: true, data: await barcodeSummary() });
 });
+export const listBarcodes = asyncHandler(async (req: Request, res: Response) => {
+  const q = req.query as unknown as { page: number; limit: number; status: string; search: string };
+  const filter: Record<string, unknown> = {};
+  if (q.status !== 'ALL') filter.status = q.status;
+  if (q.search) {
+    const rx = { $regex: escapeRegex(q.search), $options: 'i' };
+    filter.$or = [{ serial: rx }, { bucketId: rx }, { batchLabel: rx }, { size: rx }];
+  }
+  const params = parsePagination({ page: q.page, limit: q.limit, sort: '-createdAt' });
+  const result = await paginate(
+    RewardBarcode.find(filter).select('serial bucketId size batchLabel status createdAt updatedAt'),
+    RewardBarcode.countDocuments(filter),
+    params
+  );
+  res.json({ success: true, ...result });
+});
 export const listActiveBarcodes = asyncHandler(async (req: Request, res: Response) => {
   const q = req.query as unknown as { page: number; limit: number };
-  const filter = { status: 'ACTIVE' };
+  const filter = { status: 'ACTIVE' as const };
   const params = parsePagination({ page: q.page, limit: q.limit, sort: '-updatedAt' });
   const result = await paginate(
-    RewardBarcode.find(filter).select('serial size batchLabel status updatedAt'),
+    RewardBarcode.find(filter).select('serial size bucketId batchLabel status updatedAt'),
     RewardBarcode.countDocuments(filter),
     params
   );
@@ -58,7 +84,7 @@ export const listClaims = asyncHandler(async (req: Request, res: Response) => {
   if (q.status !== 'ALL') filter.status = q.status;
   if (q.search) {
     const rx = { $regex: escapeRegex(q.search), $options: 'i' };
-    filter.$or = [{ id: rx }, { painterName: rx }, { mobile: rx }, { upiId: rx }, { barcodeSerial: rx }, { city: rx }];
+    filter.$or = [{ id: rx }, { painterName: rx }, { mobile: rx }, { upiId: rx }, { barcodeSerial: rx }, { bucketId: rx }, { dealer: rx }, { city: rx }];
   }
   const params = parsePagination({ page: q.page, limit: q.limit, sort: '-createdAt' });
   const result = await paginate(RewardClaim.find(filter).select('-barcodeId -ip -deviceId'), RewardClaim.countDocuments(filter), params);
@@ -102,7 +128,7 @@ export const listPainters = asyncHandler(async (req: Request, res: Response) => 
 });
 
 export const setPainterStatus = asyncHandler(async (req: Request, res: Response) => {
-  const painter = await Painter.findOneAndUpdate({ id: req.params.id }, { $set: { status: req.body.status } }, { new: true }).lean();
+  const painter = await Painter.findOneAndUpdate({ id: req.params.id }, { $set: { status: req.body.status } }, { returnDocument: 'after' }).lean();
   if (!painter) throw ApiError.notFound('Painter not found.');
   await audit({ action: 'PAINTER_STATUS_SET', actorType: 'ADMIN', actorId: req.user!.id, refType: 'PAINTER', refId: painter.id, meta: { status: req.body.status } });
   res.json({ success: true, data: { id: painter.id, status: painter.status } });

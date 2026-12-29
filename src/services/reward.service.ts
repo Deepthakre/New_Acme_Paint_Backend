@@ -5,6 +5,9 @@ import { nextSeq, reserveSeqRange } from '../models/Counter';
 import { nextPainterId, nextRewardClaimId, nextRewardSerial } from '../utils/ids';
 import { generateRewardCode, hashRewardCode, parseRewardCode } from '../utils/rewardCode';
 import { Painter } from '../models/Painter';
+import { Batch } from '../models/Batch';
+import { Product } from '../models/Product';
+import { ProductCatalogItem } from '../models/ProductCatalogItem';
 import { RewardRate, normalizeSize } from '../models/RewardRate';
 import { RewardBarcode, type IRewardBarcode } from '../models/RewardBarcode';
 import { RewardClaim, type IRewardClaim } from '../models/RewardClaim';
@@ -32,7 +35,7 @@ export async function upsertRate(input: { size: string; amountPaise: number; act
   const rate = await RewardRate.findOneAndUpdate(
     { size },
     { $set: { amountPaise: input.amountPaise, active: input.active } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   ).lean();
   await audit({ action: 'REWARD_RATE_SET', actorType: 'ADMIN', actorId: adminId, refType: 'REWARD_RATE', refId: size, meta: { amountPaise: input.amountPaise, active: input.active } });
   return rate;
@@ -43,30 +46,165 @@ export async function upsertRate(input: { size: string; amountPaise: number; act
 export interface PrintableBarcode {
   serial: string;
   size: string;
+  bucketId?: string;
   /** The secret code that goes inside the QR. Shown ONCE - only its hash is stored. */
   code: string;
 }
 
-/** Makes `count` brand-new stickers for one bucket size. */
+/** Makes `count` brand-new stickers and atomically links each to an unlinked paint bucket. */
 export async function generateBarcodes(input: { size: string; count: number; label: string; adminId: string }): Promise<{ generated: number; label: string; size: string; amountPaise: number; codes: PrintableBarcode[] }> {
   const size = normalizeSize(input.size);
   const rate = await RewardRate.findOne({ size, active: true }).lean();
   if (!rate) throw ApiError.badRequest(`Set an active reward amount for size ${size} first (Reward rates tab).`);
 
+  const paintNames = await ProductCatalogItem.distinct('name');
+  const candidates = await Product.aggregate<{ qr: string; size: string }>([
+    { $match: { product: { $in: paintNames }, size: { $regex: `^${size}$`, $options: 'i' } } },
+    { $lookup: { from: RewardBarcode.collection.name, localField: 'qr', foreignField: 'bucketId', as: 'coupons' } },
+    { $match: { coupons: { $size: 0 } } },
+    { $sort: { qr: 1 } },
+    { $limit: input.count },
+    { $project: { _id: 0, qr: 1, size: 1 } },
+  ]);
+  if (candidates.length < input.count) {
+    throw ApiError.badRequest(`Only ${candidates.length} unlinked ${size} paint bucket(s) are available for reward coupons.`);
+  }
+
   const label = input.label || `${size}-${new Date().toISOString().slice(0, 10)}`;
-  const { start } = await reserveSeqRange('rewardBarcode', input.count);
+  const { start } = await reserveSeqRange('rewardBarcode', candidates.length);
 
   const codes: PrintableBarcode[] = [];
-  const docs: Pick<IRewardBarcode, 'serial' | 'codeHash' | 'size' | 'batchLabel' | 'createdBy' | 'status'>[] = [];
-  for (let i = 0; i < input.count; i++) {
+  const docs: Pick<IRewardBarcode, 'serial' | 'codeHash' | 'bucketId' | 'size' | 'batchLabel' | 'createdBy' | 'status'>[] = [];
+  for (let i = 0; i < candidates.length; i++) {
     const code = generateRewardCode();
     const serial = nextRewardSerial(start + i);
-    codes.push({ serial, size, code });
-    docs.push({ serial, codeHash: hashRewardCode(code), size, batchLabel: label, createdBy: input.adminId, status: 'INACTIVE' });
+    codes.push({ serial, size, code, bucketId: candidates[i].qr });
+    docs.push({
+      serial,
+      codeHash: hashRewardCode(code),
+      bucketId: candidates[i].qr,
+      size,
+      batchLabel: label,
+      createdBy: input.adminId,
+      status: 'INACTIVE',
+    });
   }
-  await RewardBarcode.insertMany(docs, { ordered: true });
-  await audit({ action: 'REWARD_BARCODES_GENERATED', actorType: 'ADMIN', actorId: input.adminId, refType: 'BARCODE_RUN', refId: label, meta: { size, count: input.count, firstSerial: codes[0].serial, lastSerial: codes[codes.length - 1].serial } });
-  return { generated: input.count, label, size, amountPaise: rate.amountPaise, codes };
+  try {
+    await RewardBarcode.insertMany(docs, { ordered: false });
+  } catch (err) {
+    const writeErrors = (err as { writeErrors?: Array<{ code?: number }> }).writeErrors;
+    const duplicateOnly = (err as { code?: number }).code === 11000 ||
+      Boolean(writeErrors?.length && writeErrors.every((writeError) => writeError.code === 11000));
+    if (!duplicateOnly) throw err;
+  }
+  const saved = await RewardBarcode.find({ serial: { $in: codes.map((code) => code.serial) } }).select('serial').lean();
+  const savedSerials = new Set(saved.map((barcode) => barcode.serial));
+  const insertedCodes = codes.filter((code) => savedSerials.has(code.serial));
+  if (insertedCodes.length) {
+    await audit({
+      action: 'REWARD_BARCODES_GENERATED',
+      actorType: 'ADMIN',
+      actorId: input.adminId,
+      refType: 'BARCODE_RUN',
+      refId: label,
+      meta: {
+        size,
+        count: insertedCodes.length,
+        bucketIds: insertedCodes.map((code) => code.bucketId),
+        firstSerial: insertedCodes[0].serial,
+        lastSerial: insertedCodes[insertedCodes.length - 1].serial,
+      },
+    });
+  }
+  return { generated: insertedCodes.length, label, size, amountPaise: rate.amountPaise, codes: insertedCodes };
+}
+
+export async function generateBarcodesForBatch(input: {
+  batchId: string;
+  count: number;
+  label: string;
+  adminId: string;
+}): Promise<{ generated: number; remaining: number; label: string; size: string; amountPaise: number; codes: PrintableBarcode[] }> {
+  const batch = await Batch.findOne({ id: input.batchId }).lean();
+  if (!batch) throw ApiError.notFound('Manufacturing batch not found.');
+  if (!(await ProductCatalogItem.exists({ name: batch.product }))) {
+    throw ApiError.badRequest('Reward coupons can only be linked to paint buckets, not accessories.');
+  }
+
+  const size = normalizeSize(batch.size);
+  const rate = await RewardRate.findOne({ size, active: true }).lean();
+  if (!rate) throw ApiError.badRequest(`Set an active reward amount for size ${size} first (Reward rates tab).`);
+
+  const label = input.label || `${batch.id} reward coupons`;
+  const candidates = await Product.aggregate<{ qr: string; size: string }>([
+    { $match: { batchId: batch.id } },
+    { $lookup: { from: RewardBarcode.collection.name, localField: 'qr', foreignField: 'bucketId', as: 'coupons' } },
+    { $match: { coupons: { $size: 0 } } },
+    { $sort: { qr: 1 } },
+    { $limit: input.count },
+    { $project: { _id: 0, qr: 1, size: 1 } },
+  ]);
+
+  const codes: PrintableBarcode[] = [];
+  if (candidates.length) {
+    const { start } = await reserveSeqRange('rewardBarcode', candidates.length);
+    const docs: Pick<IRewardBarcode, 'serial' | 'codeHash' | 'bucketId' | 'size' | 'batchLabel' | 'createdBy' | 'status'>[] = [];
+    candidates.forEach((bucket, index) => {
+      const code = generateRewardCode();
+      const serial = nextRewardSerial(start + index);
+      codes.push({ serial, size, code, bucketId: bucket.qr });
+      docs.push({
+        serial,
+        codeHash: hashRewardCode(code),
+        bucketId: bucket.qr,
+        size,
+        batchLabel: label,
+        createdBy: input.adminId,
+        status: 'INACTIVE',
+      });
+    });
+
+    try {
+      await RewardBarcode.insertMany(docs, { ordered: false });
+    } catch (err) {
+      const writeErrors = (err as { writeErrors?: Array<{ code?: number }> }).writeErrors;
+      const duplicateOnly = (err as { code?: number }).code === 11000 ||
+        Boolean(writeErrors?.length && writeErrors.every((writeError) => writeError.code === 11000));
+      if (!duplicateOnly) throw err;
+    }
+
+    const saved = await RewardBarcode.find({ serial: { $in: codes.map((code) => code.serial) } }).select('serial').lean();
+    const savedSerials = new Set(saved.map((barcode) => barcode.serial));
+    const insertedCodes = codes.filter((code) => savedSerials.has(code.serial));
+    codes.splice(0, codes.length, ...insertedCodes);
+
+    if (insertedCodes.length) {
+      await audit({
+        action: 'REWARD_BARCODES_GENERATED_FOR_BATCH',
+        actorType: 'ADMIN',
+        actorId: input.adminId,
+        refType: 'BATCH',
+        refId: batch.id,
+        meta: { size, count: insertedCodes.length, bucketIds: insertedCodes.map((code) => code.bucketId) },
+      });
+    }
+  }
+
+  const remainingRows = await Product.aggregate<{ count: number }>([
+    { $match: { batchId: batch.id } },
+    { $lookup: { from: RewardBarcode.collection.name, localField: 'qr', foreignField: 'bucketId', as: 'coupons' } },
+    { $match: { coupons: { $size: 0 } } },
+    { $count: 'count' },
+  ]);
+
+  return {
+    generated: codes.length,
+    remaining: remainingRows[0]?.count ?? 0,
+    label,
+    size,
+    amountPaise: rate.amountPaise,
+    codes,
+  };
 }
 
 export async function barcodeSummary() {
@@ -94,30 +232,30 @@ export async function activateBarcode(rawCode: string, adminId: string) {
   const barcode = await RewardBarcode.findOne({ codeHash: hashRewardCode(code) }).lean<IRewardBarcode | null>();
   if (!barcode) throw ApiError.badRequest(INVALID_CODE);
 
-  if (barcode.status === 'ACTIVE') return { serial: barcode.serial, size: barcode.size, alreadyActive: true };
+  if (barcode.status === 'ACTIVE') return { serial: barcode.serial, size: barcode.size, bucketId: barcode.bucketId, alreadyActive: true };
   if (barcode.status === 'CLAIMED') throw ApiError.conflict('This sticker has already been claimed and cannot be activated again.');
   if (barcode.status === 'VOID') throw ApiError.badRequest('This sticker has been cancelled and cannot be activated.');
 
   const activated = await RewardBarcode.findOneAndUpdate(
     { _id: barcode._id, status: 'INACTIVE' },
     { $set: { status: 'ACTIVE' } },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean<IRewardBarcode | null>();
   if (!activated) {
     const latest = await RewardBarcode.findById(barcode._id).lean<IRewardBarcode | null>();
-    if (latest?.status === 'ACTIVE') return { serial: latest.serial, size: latest.size, alreadyActive: true };
+    if (latest?.status === 'ACTIVE') return { serial: latest.serial, size: latest.size, bucketId: latest.bucketId, alreadyActive: true };
     if (latest?.status === 'CLAIMED') throw ApiError.conflict('This sticker has already been claimed and cannot be activated again.');
     if (latest?.status === 'VOID') throw ApiError.badRequest('This sticker has been cancelled and cannot be activated.');
     throw ApiError.conflict('This sticker could not be activated. Please scan it again.');
   }
 
-  await audit({ action: 'REWARD_BARCODE_ACTIVATED', actorType: 'ADMIN', actorId: adminId, refType: 'REWARD_BARCODE', refId: activated.serial, meta: { size: activated.size } });
-  return { serial: activated.serial, size: activated.size, alreadyActive: false };
+  await audit({ action: 'REWARD_BARCODE_ACTIVATED', actorType: 'ADMIN', actorId: adminId, refType: 'REWARD_BARCODE', refId: activated.serial, meta: { size: activated.size, bucketId: activated.bucketId } });
+  return { serial: activated.serial, size: activated.size, bucketId: activated.bucketId, alreadyActive: false };
 }
 
 /** Cancels an unused sticker (lost / damaged / wrong sheet). A claimed one cannot be voided. */
 export async function voidBarcode(serial: string, reason: string, adminId: string) {
-  const b = await RewardBarcode.findOneAndUpdate({ serial, status: { $in: ['INACTIVE', 'ACTIVE'] } }, { $set: { status: 'VOID', voidReason: reason } }, { new: true }).lean();
+  const b = await RewardBarcode.findOneAndUpdate({ serial, status: { $in: ['INACTIVE', 'ACTIVE'] } }, { $set: { status: 'VOID', voidReason: reason } }, { returnDocument: 'after' }).lean();
   if (!b) {
     const exists = await RewardBarcode.exists({ serial });
     throw exists ? ApiError.conflict('Only an unused sticker can be cancelled.') : ApiError.notFound('Sticker not found.');
@@ -139,6 +277,25 @@ async function findUsableBarcode(rawCode: string): Promise<IRewardBarcode> {
   return barcode;
 }
 
+async function bucketAttribution(barcode: IRewardBarcode): Promise<{ bucketId?: string; dealer?: string }> {
+  if (!barcode.bucketId) throw ApiError.conflict('This reward sticker is not linked to a paint bucket and cannot be claimed.');
+  const bucket = await Product.findOne({ qr: barcode.bucketId }).lean();
+  if (!bucket) throw ApiError.internal('This reward coupon is linked to a bucket that no longer exists.');
+  if (!(await ProductCatalogItem.exists({ name: bucket.product }))) {
+    throw ApiError.conflict('This reward coupon is not linked to a paint bucket.');
+  }
+  if (!bucket.active) throw ApiError.conflict('The bucket QR has not been activated yet.');
+  if (bucket.status !== 'DEALER' && bucket.status !== 'SOLD') {
+    throw ApiError.conflict('This bucket has not reached dealer stock yet.');
+  }
+
+  const dispatch = [...bucket.log].reverse().find((entry) => entry.event.startsWith('DISPATCHED to '));
+  const legacyDealer = dispatch?.event.slice('DISPATCHED to '.length).replace(/ \(scanned\)$/, '');
+  const dealer = bucket.dealer || legacyDealer || (bucket.status === 'DEALER' ? bucket.holder : undefined);
+  if (!dealer) throw ApiError.conflict('The dealer for this bucket could not be verified.');
+  return { bucketId: bucket.qr, dealer };
+}
+
 async function rateFor(size: string) {
   const rate = await RewardRate.findOne({ size, active: true }).lean();
   if (!rate) throw ApiError.badRequest('No reward is running for this bucket size right now. Please contact support.');
@@ -146,10 +303,10 @@ async function rateFor(size: string) {
 }
 
 /** Shown to the painter right after OTP, before they type anything: "this sticker is worth ₹X". */
-export async function checkCode(rawCode: string): Promise<{ size: string; amountPaise: number }> {
+export async function checkCode(rawCode: string): Promise<{ size: string; amountPaise: number; bucketId?: string; dealer?: string }> {
   const barcode = await findUsableBarcode(rawCode);
   const rate = await rateFor(barcode.size);
-  return { size: barcode.size, amountPaise: rate.amountPaise };
+  return { size: barcode.size, amountPaise: rate.amountPaise, ...(await bucketAttribution(barcode)) };
 }
 
 export interface ClaimInput {
@@ -167,6 +324,8 @@ export interface ClaimOutcome {
   status: IRewardClaim['status'];
   amountPaise: number;
   size: string;
+  bucketId?: string;
+  dealer?: string;
   upiId: string;
   failureReason: string | null;
   message: string;
@@ -188,6 +347,8 @@ const outcomeOf = (c: IRewardClaim): ClaimOutcome => ({
   status: c.status,
   amountPaise: c.amountPaise,
   size: c.size,
+  ...(c.bucketId ? { bucketId: c.bucketId } : {}),
+  ...(c.dealer ? { dealer: c.dealer } : {}),
   upiId: c.upiId,
   failureReason: c.failureReason,
   message: messageFor(c),
@@ -204,6 +365,7 @@ export async function claimReward(input: ClaimInput): Promise<ClaimOutcome> {
 
   const barcode = await findUsableBarcode(rawCode);
   const rate = await rateFor(barcode.size);
+  const bucket = await bucketAttribution(barcode);
 
   // Painter record: created on the first claim, details refreshed on every claim.
   let painter = await Painter.findOne({ mobile }).lean();
@@ -228,7 +390,7 @@ export async function claimReward(input: ClaimInput): Promise<ClaimOutcome> {
     const taken = await RewardBarcode.findOneAndUpdate(
       { _id: barcode._id, status: 'ACTIVE' },
       { $set: { status: 'CLAIMED', claimedAt: new Date(), claimedByMobile: mobile } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
     if (!taken) throw ApiError.conflict('This reward has already been claimed.');
     try {
@@ -238,6 +400,8 @@ export async function claimReward(input: ClaimInput): Promise<ClaimOutcome> {
             id: claimId,
             barcodeId: barcode._id,
             barcodeSerial: barcode.serial,
+            bucketId: bucket.bucketId,
+            dealer: bucket.dealer,
             size: barcode.size,
             amountPaise: rate.amountPaise, // amount frozen at claim time
             painterId: painter!.id,
@@ -258,7 +422,10 @@ export async function claimReward(input: ClaimInput): Promise<ClaimOutcome> {
       return doc.toObject() as IRewardClaim;
     } catch (err) {
       // Dev-only fallback (no transaction): put the sticker back so it is not lost.
-      if (!session) await RewardBarcode.updateOne({ _id: barcode._id }, { $set: { status: 'ACTIVE', claimedAt: null, claimedByMobile: null } });
+      if (!session) {
+        await RewardClaim.deleteOne({ id: claimId });
+        await RewardBarcode.updateOne({ _id: barcode._id }, { $set: { status: 'ACTIVE', claimedAt: null, claimedByMobile: null } });
+      }
       if ((err as { code?: number }).code === 11000) throw ApiError.conflict('This reward has already been claimed.');
       throw err;
     }
