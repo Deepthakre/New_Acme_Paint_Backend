@@ -5,11 +5,14 @@ import { Batch } from '../models/Batch';
 import { RewardBarcode } from '../models/RewardBarcode';
 import { RewardClaim } from '../models/RewardClaim';
 import { ProductCatalogItem } from '../models/ProductCatalogItem';
+import { LedgerEntry } from '../models/LedgerEntry';
+import { GST_RATE } from '../services/invoice.service';
 import { ApiError } from '../utils/ApiError';
 
 type AnalyticsPeriod = 'today' | 'weekly' | 'monthly' | 'yearly';
 type BucketMetric = { dealer: string; product: string; size: string; buckets: number };
-type PainterMetric = { painter: string; dealer: string; product: string; size: string; buckets: number };
+type PainterMetric = { painter: string; dealer: string; product: string; size: string; buckets: number; rewardPaise: number };
+type SlotCount = { _id: string; count: number };
 
 function analyticsRange(period: AnalyticsPeriod, now = new Date()) {
   const istOffsetMs = 330 * 60_000;
@@ -24,6 +27,24 @@ function analyticsRange(period: AnalyticsPeriod, now = new Date()) {
       ? Date.UTC(year, month, 1)
       : Date.UTC(year, month, startDay);
   return { from: new Date(start - istOffsetMs), to: now };
+}
+
+const IST = '+05:30';
+const SLOT_FORMAT: Record<AnalyticsPeriod, string> = { today: '%H', weekly: '%Y-%m-%d', monthly: '%Y-%m-%d', yearly: '%Y-%m' };
+
+/** IST label of the hour / day / month that a timestamp falls in (mirrors SLOT_FORMAT). */
+function slotOf(date: Date, period: AnalyticsPeriod) {
+  const iso = new Date(date.getTime() + 330 * 60_000).toISOString();
+  if (period === 'today') return iso.slice(11, 13);
+  return iso.slice(0, period === 'yearly' ? 7 : 10);
+}
+
+/** Every slot in the range, so quiet hours/days show as zero instead of disappearing. */
+function emptyTrend(period: AnalyticsPeriod, from: Date, to: Date) {
+  const keys = new Set<string>();
+  for (let t = from.getTime(); t < to.getTime(); t += 3_600_000) keys.add(slotOf(new Date(t), period));
+  keys.add(slotOf(to, period));
+  return new Map([...keys].map((key) => [key, { key, purchased: 0, sold: 0, painter: 0, revenue: 0 }]));
 }
 
 function groupedByProduct(rows: BucketMetric[]) {
@@ -149,8 +170,8 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
   const fromMs = from.getTime();
   const toMs = to.getTime();
 
-  const [journeyMetrics, painterMetrics] = await Promise.all([
-    Product.aggregate<{ purchases: BucketMetric[]; sales: BucketMetric[] }>([
+  const [journeyMetrics, painterRows, ledgerRows] = await Promise.all([
+    Product.aggregate<{ purchases: BucketMetric[]; sales: BucketMetric[]; purchaseSlots: SlotCount[]; saleSlots: SlotCount[]; legacySaleSlots: SlotCount[] }>([
       {
         $match: {
           product: { $in: paintProducts },
@@ -176,6 +197,24 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
                 buckets: { $sum: 1 },
               },
             },
+          ],
+          purchaseSlots: [
+            {
+              $match: {
+                'log.ts': { $gte: fromMs, $lt: toMs },
+                $or: [{ 'log.event': /^RECEIVED at / }, { 'log.event': /^MARKED DELIVERED by manufacturer/ }],
+              },
+            },
+            { $group: { _id: { $dateToString: { format: SLOT_FORMAT[period], date: { $toDate: '$log.ts' }, timezone: IST } }, count: { $sum: 1 } } },
+          ],
+          saleSlots: [
+            { $match: { 'log.event': /^SOLD to /, 'log.ts': { $gte: fromMs, $lt: toMs } } },
+            { $group: { _id: { $dateToString: { format: SLOT_FORMAT[period], date: { $toDate: '$log.ts' }, timezone: IST } }, count: { $sum: 1 } } },
+          ],
+          legacySaleSlots: [
+            { $match: { 'log.event': /^SOLD to /, 'log.ts': { $exists: false }, status: 'SOLD', updatedAt: { $gte: from, $lt: to } } },
+            { $group: { _id: '$qr', updatedAt: { $first: '$updatedAt' } } },
+            { $group: { _id: { $dateToString: { format: SLOT_FORMAT[period], date: '$updatedAt', timezone: IST } }, count: { $sum: 1 } } },
           ],
           salesWithTimestamp: [
             { $match: { 'log.event': /^SOLD to /, 'log.ts': { $gte: fromMs, $lt: toMs } } },
@@ -207,6 +246,9 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
       },
       {
         $project: {
+          purchaseSlots: 1,
+          saleSlots: 1,
+          legacySaleSlots: 1,
           purchases: {
             $map: {
               input: '$purchases',
@@ -224,7 +266,7 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
         },
       },
     ]),
-    RewardClaim.aggregate<PainterMetric>([
+    RewardClaim.aggregate<PainterMetric & { slot: string }>([
       { $match: { status: 'PAID', bucketId: { $type: 'string' }, paidAt: { $gte: from, $lt: to } } },
       {
         $lookup: {
@@ -243,8 +285,10 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
             dealer: { $ifNull: ['$dealer', 'Unassigned'] },
             product: '$bucket.product',
             size: '$bucket.size',
+            slot: { $dateToString: { format: SLOT_FORMAT[period], date: '$paidAt', timezone: IST } },
           },
           buckets: { $sum: 1 },
+          rewardPaise: { $sum: '$amountPaise' },
         },
       },
       {
@@ -254,12 +298,61 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
           dealer: '$_id.dealer',
           product: '$_id.product',
           size: '$_id.size',
+          slot: '$_id.slot',
           buckets: 1,
+          rewardPaise: 1,
         },
       },
       { $sort: { buckets: -1, painter: 1 } },
     ]),
+    LedgerEntry.find({ createdAt: { $gte: from, $lt: to } }, { dealer: 1, type: 1, amount: 1, items: 1, gstRate: 1, createdAt: 1 }).lean(),
   ]);
+
+  // Time series and revenue for the charts.
+  const trend = emptyTrend(period, from, to);
+  const addTo = (key: string, field: 'purchased' | 'sold' | 'painter' | 'revenue', value: number) => {
+    const slot = trend.get(key);
+    if (slot) slot[field] += value;
+  };
+  journeyMetrics[0]?.purchaseSlots.forEach((row) => addTo(row._id, 'purchased', row.count));
+  [...(journeyMetrics[0]?.saleSlots ?? []), ...(journeyMetrics[0]?.legacySaleSlots ?? [])].forEach((row) => addTo(row._id, 'sold', row.count));
+
+  // Collapse the per-slot painter rows back to one row per painter/dealer/product/size.
+  const painterMap = new Map<string, PainterMetric>();
+  painterRows.forEach(({ slot, ...row }) => {
+    addTo(slot, 'painter', row.buckets);
+    const key = [row.painter, row.dealer, row.product, row.size].join('\u0000');
+    const total = painterMap.get(key);
+    if (total) {
+      total.buckets += row.buckets;
+      total.rewardPaise += row.rewardPaise;
+    } else painterMap.set(key, { ...row });
+  });
+  const painterMetrics = [...painterMap.values()].sort((a, b) => b.buckets - a.buckets || a.painter.localeCompare(b.painter));
+
+  // Revenue = invoice charges (incl. GST). With a product filter, only that product's invoice lines count.
+  let billed = 0;
+  let collected = 0;
+  const dealerRevenue = new Map<string, number>();
+  const productRevenue = new Map<string, number>();
+  ledgerRows.forEach((entry) => {
+    if (entry.type === 'PAYMENT') {
+      collected += entry.amount;
+      return;
+    }
+    let matched = 0;
+    (entry.items ?? []).forEach((item) => {
+      if (!paintProducts.includes(item.product)) return;
+      const value = item.mrp * item.qty * (1 + (entry.gstRate ?? GST_RATE));
+      matched += value;
+      productRevenue.set(item.product, (productRevenue.get(item.product) ?? 0) + value);
+    });
+    const amount = product ? matched : entry.amount;
+    if (!amount) return;
+    billed += amount;
+    dealerRevenue.set(entry.dealer, (dealerRevenue.get(entry.dealer) ?? 0) + amount);
+    addTo(slotOf(entry.createdAt, period), 'revenue', amount);
+  });
 
   const purchases = journeyMetrics[0]?.purchases ?? [];
   const sales = journeyMetrics[0]?.sales ?? [];
@@ -305,6 +398,13 @@ export const getSalesAnalytics = asyncHandler(async (req: Request, res: Response
       ),
       topDealers: dealerPerformance.slice().sort((a, b) => b.purchased - a.purchased || a.dealer.localeCompare(b.dealer)).slice(0, 10),
       topPainters: [...painterTotals.values()].sort((a, b) => b.buckets - a.buckets || a.painter.localeCompare(b.painter)).slice(0, 10),
+      trend: [...trend.values()],
+      revenue: {
+        billed,
+        collected: product ? null : collected,
+        byDealer: [...dealerRevenue].map(([dealer, amount]) => ({ dealer, amount })),
+        byProduct: [...productRevenue].map(([name, amount]) => ({ product: name, amount })),
+      },
     },
   });
 });
